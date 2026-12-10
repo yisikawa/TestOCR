@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { buildChapters, cleanContents, detectChapters, detectLanguage, removeFurigana, splitSentencesEn, splitSentencesJa, type PageContent } from "../src/text.js";
+
+describe("text", () => {
+  it("removes furigana", () => {
+    expect(removeFurigana("吾輩（わがはい）は猫である。")).toBe("吾輩は猫である。");
+  });
+
+  it("splits Japanese and English sentences", () => {
+    expect(splitSentencesJa("彼は「本当？」と言った。次だ。")).toEqual(["彼は「本当？」", "と言った。", "次だ。"]);
+    expect(splitSentencesEn('Mr. Smith went home. He said, "Hello." Then left.')).toEqual(["Mr. Smith went home.", 'He said, "Hello."', "Then left."]);
+  });
+
+  it("detects languages", () => {
+    expect(detectLanguage("これは日本語です。")).toBe("ja");
+    expect(detectLanguage("Hello world")).toBe("en");
+    expect(detectLanguage("日本語 English")).toBe("ja");
+  });
+
+  it("cleans repeated headers and joins parts", () => {
+    const page = (pageNo: number, text: string): PageContent => ({ pageNo, part: 0, text: "", blocks: [{ text: "同じ柱", bbox: [0, 0, 100, 10], confidence: 1 }, { text, bbox: [0, 100, 100, 120], confidence: 1 }], width: 400, height: 1000, fromOcr: true });
+    const cleaned = cleanContents([page(1, "本文1"), page(2, "本文2"), page(3, "本文3")]);
+    expect(cleaned[1]).toBe("本文1");
+    expect(cleaned[2]).toBe("本文2");
+  });
+
+  it("detects TOC chapters and builds sentences", () => {
+    const chapters = detectChapters(
+      [{ level: 1, title: "第一章", page: 1 }, { level: 1, title: "第二章", page: 3 }],
+      { 1: "第一章の本文" + "あ".repeat(600), 2: "続き" + "い".repeat(600), 3: "第二章の本文" + "う".repeat(600), 4: "続き2" + "え".repeat(600) }
+    );
+    expect(chapters.map((chapter) => [chapter.title, chapter.startPage, chapter.endPage])).toEqual([["第一章", 1, 2], ["第二章", 3, 4]]);
+    const built = buildChapters([], { 1: "第一章 はじめに\n" + "あ".repeat(1200) + "。二文目です。" }, "ja");
+    expect(built[0]?.sentences.length).toBeGreaterThan(0);
+  });
+});
