@@ -1,0 +1,48 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { buildVoiceProfile, sentenceCacheKey, synthesizeChapter, type TtsEngine } from "../src/tts.js";
+
+function makeWav(durationMs: number, sampleRate = 24000): Buffer {
+  const dataSize = Math.round((sampleRate * durationMs) / 1000) * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0); buffer.writeUInt32LE(36 + dataSize, 4); buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12); buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24); buffer.writeUInt32LE(sampleRate * 2, 28); buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36); buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
+describe("tts", () => {
+  it("builds a stable voice profile hash", () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-tts-"));
+    const wav = join(dir, "ref.wav");
+    writeFileSync(wav, makeWav(1000));
+    const config = loadConfig({ M0_GPT_SOVITS_REFERENCE_WAV: wav, M0_GPT_SOVITS_REFERENCE_TEXT: "参照音声です。", M0_GPT_SOVITS_PROMPT_LANG: "ja", M0_GPT_SOVITS_SPEED: "1.0" });
+    const profile = buildVoiceProfile(config);
+    expect(profile.hash).toHaveLength(64);
+    expect(profile.referenceSha256).toBe(createHash("sha256").update(makeWav(1000)).digest("hex"));
+    expect(sentenceCacheKey(profile.hash, "本文")).toHaveLength(64);
+  });
+
+  it("synthesizes a chapter with a fake engine", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-chapter-"));
+    const ref = join(dir, "ref.wav");
+    writeFileSync(ref, makeWav(1000));
+    const config = loadConfig({ M0_GPT_SOVITS_REFERENCE_WAV: ref, M0_GPT_SOVITS_REFERENCE_TEXT: "参照" });
+    const profile = buildVoiceProfile(config);
+    const engine: TtsEngine = { name: "fake", async synthesize(_text, _lang, _profile, out) { writeFileSync(out, makeWav(300)); } };
+    const result = await synthesizeChapter({
+      chapterIdx: 0,
+      sentences: [{ text: "一文目。", ttsText: "一文目。", language: "ja", paragraphIndex: 0 }, { text: "二文目。", ttsText: "二文目。", language: "ja", paragraphIndex: 0 }],
+      config, profile, engine,
+      cacheDir: join(dir, "cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
+    });
+    expect(result.audioPath).toMatch(/chapter_0\.mp3$/);
+    expect(result.timings.sentences).toHaveLength(2);
+    expect(result.timings.sentences[1]!.startMs).toBeGreaterThan(0);
+  });
+});
