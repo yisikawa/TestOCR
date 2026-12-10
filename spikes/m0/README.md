@@ -81,10 +81,10 @@ iPhone は mkcert の開発 CA を信頼済みのため、Caddy の内部 CA や
 
 ### 1. ファイアウォール（管理者 PowerShell で手動実行）
 
-TCP 443 を LAN サブネットからのみ許可します。このリポジトリの自動化では実行していません。
+TCP 3001 を LAN サブネットからのみ許可します。このリポジトリの自動化では実行していません。
 
 ```powershell
-New-NetFirewallRule -DisplayName "M0 Caddy HTTPS" -Direction Inbound -Protocol TCP -LocalPort 443 -RemoteAddress 192.168.111.0/24 -Action Allow -Profile Any
+New-NetFirewallRule -DisplayName "M0 Caddy HTTPS" -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress 192.168.111.0/24 -Action Allow -Profile Any
 ```
 
 ### 2. プレイヤーと Caddy の起動
@@ -110,7 +110,7 @@ caddy validate --config Caddyfile --adapter caddyfile
 
 ### 3. 動作確認と iPhone への追加
 
-PC または iPhone の Safari で `https://192.168.111.11/health` を開き、`{"status":"ok"}` が返ることを確認します。続いて `https://192.168.111.11/` を開き、共有 → 「ホーム画面に追加」でホーム画面に追加します（M0 には manifest / service worker はありません）。
+PC または iPhone の Safari で `https://192.168.111.11:3001/health` を開き、`{"status":"ok"}` が返ることを確認します。続いて `https://192.168.111.11:3001/` を開き、共有 → 「ホーム画面に追加」でホーム画面に追加します（M0 には manifest / service worker はありません）。
 
 ## 構成
 
