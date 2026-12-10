@@ -5,18 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>M0 Player</title>
-  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select{min-height:44px;margin:.25rem}li{padding:.5rem;cursor:pointer}li.current{background:#374151}</style>
+  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select{min-height:44px;margin:.25rem}li{padding:.5rem;cursor:pointer}li.current{background:#374151}#sentence{min-height:3em;line-height:1.6;background:#1f2937;padding:.75rem;border-radius:.5rem;margin:.75rem 0}</style>
 </head>
 <body>
   <h1 id="title">読み込み中…</h1>
+  <p id="sentence" aria-live="polite"></p>
   <div>
     <button id="play">再生</button><button id="back">−15秒</button><button id="forward">＋15秒</button>
     <select id="speed"><option value="0.75">0.75x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select>
   </div>
   <ol id="chapters"></ol><audio id="audio" preload="metadata" playsinline></audio>
   <script>
-    const audio = document.getElementById("audio"), title = document.getElementById("title"), list = document.getElementById("chapters");
-    let chapters = [], current = 0;
+    const audio = document.getElementById("audio"), title = document.getElementById("title"), list = document.getElementById("chapters"), sentence = document.getElementById("sentence");
+    let chapters = [], current = 0, currentSentences = [];
+    function displayText(text) {
+      const lines = (text.match(/\r?\n/g) || []).length;
+      return lines > text.length * 0.3 ? text.replace(/\r?\n+/g, "") : text.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+    }
     const save = () => localStorage.setItem("m0", JSON.stringify({ current, position: audio.currentTime }));
     async function load() {
       chapters = await (await fetch("/api/chapters")).json();
@@ -33,7 +38,8 @@
     }
     function playChapter(index, position = 0, autoplay = false) {
       current = index; const chapter = chapters[index]; if (!chapter) return;
-      title.textContent = chapter.title; audio.src = chapter.audioUrl;
+      currentSentences = chapter.sentences || [];
+      title.textContent = chapter.title; sentence.textContent = displayText(currentSentences[0]?.text ?? ""); audio.src = chapter.audioUrl;
       audio.onloadedmetadata = () => {
         audio.currentTime = Math.min(position, audio.duration || position);
         if (autoplay) audio.play();
@@ -52,7 +58,12 @@
     document.getElementById("forward").onclick = () => { audio.currentTime += 15; };
     document.getElementById("speed").onchange = (event) => { audio.playbackRate = Number(event.target.value); };
     audio.addEventListener("pause", save);
-    audio.addEventListener("timeupdate", () => { if (Math.floor(audio.currentTime) % 10 === 0) save(); });
+    audio.addEventListener("timeupdate", () => {
+      if (Math.floor(audio.currentTime) % 10 === 0) save();
+      const ms = audio.currentTime * 1000;
+      const item = currentSentences.find((candidate) => ms >= candidate.startMs && ms < candidate.endMs);
+      if (item) sentence.textContent = displayText(item.text);
+    });
     window.addEventListener("pagehide", save);
     audio.addEventListener("ended", () => playChapter(current + 1, 0, true));
     load().catch((error) => { title.textContent = String(error); });
