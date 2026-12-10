@@ -24,9 +24,13 @@
     }
     const save = () => localStorage.setItem("m0", JSON.stringify({ current, position: audio.currentTime }));
     async function load() {
-      chapters = await (await fetch("/api/chapters")).json();
+      const response = await fetch("/api/chapters");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      chapters = await response.json();
+      if (chapters.length === 0) { title.textContent = "章がありません"; sentence.textContent = ""; return; }
       const saved = JSON.parse(localStorage.getItem("m0") || "null");
-      current = saved?.current ?? 0; render(); playChapter(current, saved?.position ?? 0);
+      current = Math.min(Math.max(saved?.current ?? 0, 0), chapters.length - 1);
+      render(); playChapter(current, saved?.position ?? 0);
     }
     function render() {
       list.innerHTML = "";
