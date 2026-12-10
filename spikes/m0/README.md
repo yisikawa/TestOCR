@@ -35,6 +35,7 @@ npx tsx src/cli.ts doctor   # 外部ツール・資格情報・GPT-SoVITS の疎
 src/config.ts   # 環境変数の読み込み（M0Config）
 src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
 src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
+src/pdf.ts      # MuPDF.js による PDF 解析（テキスト層・画像被覆・見開き・TOC）と JPEG 描画
 src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
 src/cli.ts      # CLI エントリポイント（現時点では doctor のみ）
 tests/          # Vitest
@@ -55,3 +56,12 @@ PDF の取得には rclone を使います。
 rclone listremotes
 rclone lsd gdrive:Books
 ```
+
+## MuPDF.js API メモ（mupdf 1.28.6 実測）
+
+- `Document.openDocument(buffer, "application/pdf")` は `Document` を返し、`loadPage(index)` は `Page | PDFPage`。`setPageBox` は `PDFPage` にのみあるため、PDF では `PDFPage` として扱う。
+- `Page.toStructuredText("preserve-images")` の `asJSON()` は `{ blocks: [{ type: "text" | "image", bbox: { x, y, w, h }, lines: [{ text }] }] }` を返す。画像被覆率は image ブロックの bbox 面積から算出する。
+- `PDFPage.setPageBox("CropBox", [x0, y0, x1, y1])` の変更は、既定で CropBox を使う `toPixmap` に反映される。見開き半分は CropBox を左右に変更して描画し、最後に元の bounds へ戻す。
+- `Pixmap.asJPEG(quality)` は `Uint8Array` を返す。描画は `toPixmap(Matrix.scale(dpi / 72, dpi / 72), ColorSpace.DeviceRGB, false)`。
+- `Document.loadOutline()` の要素は `{ title?, uri?, open, down?, page? }` で、`level` フィールドは無い。階層は `down` にネストされるため、文書順に再帰的に平坦化して `level`（1 始まり）を付与する。
+- `loadOutline()` の `page` は 0 始まり（実測: 3 ページ目を指す Dest が `page: 2`、`uri` は `#page=3`）。`PdfInfo.toc` では +1 して 1 始まりに変換する。
