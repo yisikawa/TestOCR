@@ -70,26 +70,51 @@ function flattenOutline(items: OutlineEntry[], level = 1): Array<{ level: number
   return result;
 }
 
-export async function analyzePdf(path: string, config?: M0Config): Promise<PdfInfo> {
+function openPdf(path: string): mupdf.Document {
   const doc = mupdf.Document.openDocument(readFileSync(path), "application/pdf");
   try {
     if (doc.needsPassword()) throw new Error(`encrypted PDF: ${path}`);
+    return doc;
+  } catch (error) {
+    doc.destroy();
+    throw error;
+  }
+}
+
+async function withPdfPage<T>(doc: mupdf.Document, pageIndex: number, fn: (page: mupdf.PDFPage) => T | Promise<T>): Promise<T> {
+  const page = doc.loadPage(pageIndex) as mupdf.PDFPage;
+  try {
+    return await fn(page);
+  } finally {
+    page.destroy();
+  }
+}
+
+async function writePixmapJpeg(page: mupdf.PDFPage, outPath: string, dpi: number, quality: number): Promise<RenderedImage> {
+  const pixmap = page.toPixmap(mupdf.Matrix.scale(dpi / 72, dpi / 72), mupdf.ColorSpace.DeviceRGB, false);
+  try {
+    await mkdir(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, pixmap.asJPEG(quality));
+    return { path: outPath, width: pixmap.getWidth(), height: pixmap.getHeight() };
+  } finally {
+    pixmap.destroy();
+  }
+}
+
+export async function analyzePdf(path: string, config?: M0Config): Promise<PdfInfo> {
+  const doc = openPdf(path);
+  try {
     const pageCount = doc.countPages();
     const pages: PdfPageInfo[] = [];
     for (let index = 0; index < pageCount; index += 1) {
-      const page = doc.loadPage(index);
-      try {
-        const info = pageJson(page);
-        const stats = textStats(info.text);
-        const needsOcr = stats.charCount < (config?.textLayerMinChars ?? 40) || stats.replacementRatio > 0.05 || (info.imageCoverage >= 0.5 && stats.charCount < 20);
-        pages.push({
-          pageNo: index + 1, width: info.width, height: info.height, text: info.text,
-          charCount: stats.charCount, replacementRatio: stats.replacementRatio, imageCoverage: info.imageCoverage,
-          needsOcr, isSpread: info.height > 0 && info.width / info.height > (config?.spreadThreshold ?? 1.15),
-        });
-      } finally {
-        page.destroy();
-      }
+      const info = await withPdfPage(doc, index, (page) => pageJson(page));
+      const stats = textStats(info.text);
+      const needsOcr = stats.charCount < (config?.textLayerMinChars ?? 40) || stats.replacementRatio > 0.05 || (info.imageCoverage >= 0.5 && stats.charCount < 20);
+      pages.push({
+        pageNo: index + 1, width: info.width, height: info.height, text: info.text,
+        charCount: stats.charCount, replacementRatio: stats.replacementRatio, imageCoverage: info.imageCoverage,
+        needsOcr, isSpread: info.height > 0 && info.width / info.height > (config?.spreadThreshold ?? 1.15),
+      });
     }
     const outline = (doc.loadOutline() ?? []) as OutlineEntry[];
     return {
@@ -103,56 +128,35 @@ export async function analyzePdf(path: string, config?: M0Config): Promise<PdfIn
 }
 
 export async function renderPageJpeg(pdfPath: string, pageNo: number, outPath: string, dpi: number, quality = 90): Promise<RenderedImage> {
-  const doc = mupdf.Document.openDocument(readFileSync(pdfPath), "application/pdf");
+  const doc = openPdf(pdfPath);
   try {
-    if (doc.needsPassword()) throw new Error(`encrypted PDF: ${pdfPath}`);
-    const page = doc.loadPage(pageNo - 1);
-    try {
-      const pixmap = page.toPixmap(mupdf.Matrix.scale(dpi / 72, dpi / 72), mupdf.ColorSpace.DeviceRGB, false);
-      try {
-        await mkdir(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, pixmap.asJPEG(quality));
-        return { path: outPath, width: pixmap.getWidth(), height: pixmap.getHeight() };
-      } finally {
-        pixmap.destroy();
-      }
-    } finally {
-      page.destroy();
-    }
+    return await withPdfPage(doc, pageNo - 1, (page) => writePixmapJpeg(page, outPath, dpi, quality));
   } finally {
     doc.destroy();
   }
 }
 
 export async function renderSpreadHalves(pdfPath: string, pageNo: number, outDir: string, dpi: number, order: "right-to-left" | "left-to-right", quality = 90): Promise<RenderedImage[]> {
-  const doc = mupdf.Document.openDocument(readFileSync(pdfPath), "application/pdf");
+  const doc = openPdf(pdfPath);
   try {
-    if (doc.needsPassword()) throw new Error(`encrypted PDF: ${pdfPath}`);
-    const page = doc.loadPage(pageNo - 1) as mupdf.PDFPage;
-    try {
+    return await withPdfPage(doc, pageNo - 1, async (page) => {
       const bounds = page.getBounds();
-      const mid = (bounds[0] + bounds[2]) / 2;
-      const left: mupdf.Rect = [bounds[0], bounds[1], mid, bounds[3]];
-      const right: mupdf.Rect = [mid, bounds[1], bounds[2], bounds[3]];
-      const halves: Array<[string, mupdf.Rect]> = order === "right-to-left" ? [["right", right], ["left", left]] : [["left", left], ["right", right]];
-      const result: RenderedImage[] = [];
-      for (const [name, box] of halves) {
-        page.setPageBox("CropBox", box);
-        const pixmap = page.toPixmap(mupdf.Matrix.scale(dpi / 72, dpi / 72), mupdf.ColorSpace.DeviceRGB, false);
-        try {
+      try {
+        const mid = (bounds[0] + bounds[2]) / 2;
+        const left: mupdf.Rect = [bounds[0], bounds[1], mid, bounds[3]];
+        const right: mupdf.Rect = [mid, bounds[1], bounds[2], bounds[3]];
+        const halves: Array<[string, mupdf.Rect]> = order === "right-to-left" ? [["right", right], ["left", left]] : [["left", left], ["right", right]];
+        const result: RenderedImage[] = [];
+        for (const [name, box] of halves) {
+          page.setPageBox("CropBox", box);
           const out = `${outDir}/p${String(pageNo).padStart(4, "0")}_${name}.jpg`;
-          await mkdir(outDir, { recursive: true });
-          writeFileSync(out, pixmap.asJPEG(quality));
-          result.push({ path: out, width: pixmap.getWidth(), height: pixmap.getHeight() });
-        } finally {
-          pixmap.destroy();
+          result.push(await writePixmapJpeg(page, out, dpi, quality));
         }
+        return result;
+      } finally {
+        page.setPageBox("CropBox", bounds);
       }
-      page.setPageBox("CropBox", bounds);
-      return result;
-    } finally {
-      page.destroy();
-    }
+    });
   } finally {
     doc.destroy();
   }
