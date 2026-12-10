@@ -1,6 +1,6 @@
 # M0 スパイク（GPT-SoVITS + TypeScript）
 
-横書き日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → Document AI OCR → TypeScript テキスト処理 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
+横書き日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → Document AI OCR → ローカル Ollama によるテキスト整形・章検出 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
 
 ## 前提
 
@@ -8,6 +8,7 @@
 - rclone（PATH に無い場合はフルパス指定）
 - ffmpeg / ffprobe
 - GPT-SoVITS v2 の API サーバー（既定 `http://127.0.0.1:9880`）
+- Ollama（既定 `http://127.0.0.1:11434`、モデル `qwen2.5:7b`）
 - Google Cloud Document AI のプロジェクト・ロケーション・プロセッサ ID
 - Caddy 2.x（HTTPS 配信。実測 `v2.11.9`）
 - mkcert の開発 CA を信頼済みの iPhone（証明書プロファイルの追加インストールは不要）
@@ -59,6 +60,18 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
 
 > ポート 8000 は別プロセスが使用中のため、M0 では `8001` を使います（Caddy の `reverse_proxy` も `127.0.0.1:8001` を指します）。
+
+### テキスト整形（ローカル Ollama）
+
+`text` コマンドは、ページごとの生テキストをローカルの Ollama（`/api/generate`）に送り、読みやすい文章への整形と章検出を行います。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
+
+- `M0_OLLAMA_ENDPOINT` — Ollama のエンドポイント（既定 `http://127.0.0.1:11434`）
+- `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:7b`）
+- `M0_OLLAMA_TIMEOUT_MS` — 1 ページあたりのタイムアウト（既定 `120000`）
+
+```powershell
+ollama list   # qwen2.5:7b があることを確認
+```
 
 ## コマンド
 
@@ -119,6 +132,7 @@ src/config.ts   # 環境変数の読み込み（M0Config）
 src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
 src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
 src/pdf.ts      # MuPDF.js による PDF 解析（テキスト層・画像被覆・見開き・TOC）と JPEG 描画
+src/llm.ts      # ローカル Ollama によるページ整形・章検出（テキストは外部送信しない）
 src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
 src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
 tests/          # Vitest

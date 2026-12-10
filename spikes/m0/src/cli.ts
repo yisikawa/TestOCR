@@ -9,7 +9,8 @@ import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { DocumentAiEngine, loadOcrResult, saveOcrResult } from "./ocr.js";
-import { buildChapters, chapterToDict, cleanContents, detectLanguage, type Chapter, type PageContent } from "./text.js";
+import { chapterToDict, detectLanguage, type PageContent } from "./text.js";
+import { buildChaptersFromFormattedPages, formatPagesWithOllama } from "./llm.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter } from "./tts.js";
 import { buildServer, type PlayerChapter } from "./server.js";
 
@@ -107,10 +108,9 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
 
 async function cmdText(config: M0Config, slug: string, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
-  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
-  const pageTexts = cleanContents(await loadPageContents(config, slug));
-  const language = lang === "auto" ? detectLanguage(Object.values(pageTexts).join("\n")) : lang;
-  const chapters = buildChapters(info.toc, pageTexts, language);
+  const formatted = await formatPagesWithOllama(await loadPageContents(config, slug), config);
+  const language = lang === "auto" ? detectLanguage(formatted.map((page) => page.text).join("\n")) : lang;
+  const chapters = buildChaptersFromFormattedPages(formatted, language);
   await writeFile(join(dir, "text.json"), JSON.stringify({ slug, language, chapters: chapters.map(chapterToDict) }, null, 2));
   console.log(`language=${language} chapters=${chapters.length}`);
   for (const chapter of chapters) console.log(`[${chapter.idx}] ${chapter.title} pages=${chapter.startPage}-${chapter.endPage} chars=${chapter.text.length} sentences=${chapter.sentences.length}`);

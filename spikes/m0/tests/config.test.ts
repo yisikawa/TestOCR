@@ -6,16 +6,25 @@ describe("loadConfig", () => {
     const config = loadConfig({});
     expect(config.dataDir).toBe("data/m0");
     expect(config.ocrDpi).toBe(300);
+    expect(config.ollamaEndpoint).toBe("http://127.0.0.1:11434");
+    expect(config.ollamaModel).toBe("qwen2.5:7b");
+    expect(config.ollamaTimeoutMs).toBe(120_000);
     expect(config.gptSovitsEndpoint).toBe("http://127.0.0.1:9880");
   });
 
   it("reads env overrides", () => {
     const config = loadConfig({
       M0_OCR_DPI: "200",
+      M0_OLLAMA_ENDPOINT: "http://127.0.0.1:11435",
+      M0_OLLAMA_MODEL: "qwen2.5:14b",
+      M0_OLLAMA_TIMEOUT_MS: "60000",
       M0_GPT_SOVITS_ENDPOINT: "http://127.0.0.1:9999",
       GOOGLE_APPLICATION_CREDENTIALS: "data/m0/sa.json",
     });
     expect(config.ocrDpi).toBe(200);
+    expect(config.ollamaEndpoint).toBe("http://127.0.0.1:11435");
+    expect(config.ollamaModel).toBe("qwen2.5:14b");
+    expect(config.ollamaTimeoutMs).toBe(60_000);
     expect(config.gptSovitsEndpoint).toBe("http://127.0.0.1:9999");
     expect(config.googleCredentials).toBe("data/m0/sa.json");
   });

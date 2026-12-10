@@ -12,6 +12,9 @@ export interface M0Config {
   ocrJpegQuality: number;
   spreadThreshold: number;
   textLayerMinChars: number;
+  ollamaEndpoint: string;
+  ollamaModel: string;
+  ollamaTimeoutMs: number;
   gptSovitsEndpoint: string;
   gptSovitsModelVersion: string;
   gptSovitsReferenceWav: string;
@@ -45,6 +48,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     ocrJpegQuality: numberEnv(env.M0_OCR_JPEG_QUALITY, 90),
     spreadThreshold: numberEnv(env.M0_SPREAD_THRESHOLD, 1.15),
     textLayerMinChars: numberEnv(env.M0_TEXT_LAYER_MIN_CHARS, 40),
+    ollamaEndpoint: env.M0_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434",
+    ollamaModel: env.M0_OLLAMA_MODEL ?? "qwen2.5:7b",
+    ollamaTimeoutMs: numberEnv(env.M0_OLLAMA_TIMEOUT_MS, 120_000),
     gptSovitsEndpoint: env.M0_GPT_SOVITS_ENDPOINT ?? "http://127.0.0.1:9880",
     gptSovitsModelVersion: env.M0_GPT_SOVITS_MODEL_VERSION ?? "v2",
     gptSovitsReferenceWav: env.M0_GPT_SOVITS_REFERENCE_WAV ?? "./data/m0/voices/ref_ja.wav",
