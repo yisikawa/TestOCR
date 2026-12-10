@@ -28,6 +28,10 @@ describe("drive", () => {
     writeFileSync(dest, "abc");
     const md5 = createHash("md5").update("abc").digest("hex");
     verifyDownload(dest, { path: "Books/a.pdf", name: "a.pdf", size: 3, mtime: "t", md5 });
+    const file = { path: "Books/a.pdf", name: "a.pdf", size: 3, mtime: "t", md5 };
+    expect(() => verifyDownload(dest, file)).not.toThrow();
+    expect(() => verifyDownload(dest, { ...file, size: 4 })).toThrow(/size mismatch/);
+    expect(() => verifyDownload(dest, { ...file, md5: "0".repeat(32) })).toThrow(/md5 mismatch/);
     expect(md5).toBe("900150983cd24fb0d6963f7d28e17f72");
   });
 
