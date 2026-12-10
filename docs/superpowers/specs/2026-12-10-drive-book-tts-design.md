@@ -1,5 +1,7 @@
 # Google Drive の本を OCR してスマホで聴く PWA — 設計書
 
+> **Superseded（2026-12-10）:** この設計は [設計書 v2（GPT-SoVITS + TypeScript）](2026-12-10-drive-book-tts-gpt-sovits-ts-design.md) に置き換えられた。以下は履歴として残す。
+
 - 日付: 2026-12-10
 - 状態: **確定（2026-12-10 承認）**
 - 対象ディレクトリ: `d:\LLMprojects\TestOCR`
