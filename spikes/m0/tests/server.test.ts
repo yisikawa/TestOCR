@@ -23,13 +23,13 @@ describe("server", () => {
     await app.ready();
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "ok" });
     expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ title: "吾輩は猫である", totalPages: 10 });
-    const prepare = await app.inject({ method: "POST", url: "/api/pages/1/prepare" });
+    const prepare = await app.inject({ method: "POST", url: "/api/pages/1/prepare", headers: { "content-type": "application/json" }, payload: {} });
     expect(prepare.statusCode).toBe(200);
     expect(prepare.json()).toEqual({ pageNo: 1, audioUrl: "/audio/1.mp3", durationMs: 1000, sentences: [{ text: "一文目。", startMs: 0, endMs: 1000 }] });
     expect(prepared).toEqual([1]);
-    expect((await app.inject({ method: "POST", url: "/api/pages/abc/prepare" })).statusCode).toBe(400);
-    expect((await app.inject({ method: "POST", url: "/api/pages/0/prepare" })).statusCode).toBe(404);
-    expect((await app.inject({ method: "POST", url: "/api/pages/11/prepare" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/pages/abc/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/api/pages/0/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/pages/11/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
     expect(prepared).toEqual([1]);
     expect((await app.inject({ method: "GET", url: "/api/chapters" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/openapi.json" })).statusCode).toBe(200);

@@ -53,7 +53,7 @@
       preparing = true;
       if (!audio.paused) audio.pause();
       try {
-        const response = await fetch(`/api/pages/${pageNo}/prepare`, { method: "POST" });
+        const response = await fetch(`/api/pages/${pageNo}/prepare`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         if (!response.ok) {
           let message = `HTTP ${response.status}`;
           try { const body = await response.json(); message = body.message || body.error || message; } catch {}
