@@ -8,7 +8,7 @@
 - rclone（PATH に無い場合はフルパス指定）
 - ffmpeg / ffprobe
 - GPT-SoVITS v2 の API サーバー（既定 `http://127.0.0.1:9880`）
-- Ollama（既定 `http://127.0.0.1:11434`、モデル `qwen2.5:7b`）
+- Ollama（既定 `http://127.0.0.1:11434`、モデル `qwen2.5:14b`。7B は日本語を簡体字に変えることがあるため使いません）
 - Google Cloud Document AI のプロジェクト・ロケーション・プロセッサ ID
 - Caddy 2.x（HTTPS 配信。実測 `v2.11.9`）
 - mkcert の開発 CA を信頼済みの iPhone（証明書プロファイルの追加インストールは不要）
@@ -68,12 +68,14 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 `text --page <pageNo>` は、指定した 1 ページの生テキストだけをローカルの Ollama（`/api/generate`）に送り、読みやすい文章へ整形します。全ページを一括処理するパスはありません。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
 
 - `M0_OLLAMA_ENDPOINT` — Ollama のエンドポイント（既定 `http://127.0.0.1:11434`）
-- `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:7b`）
-- `M0_OLLAMA_TIMEOUT_MS` — 1 ページあたりのタイムアウト（既定 `120000`）
+- `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:14b`）
+- `M0_OLLAMA_TIMEOUT_MS` — 1 ページあたりのタイムアウト（既定 `300000`）
 
 ```powershell
-ollama list   # qwen2.5:7b があることを確認
+ollama list   # qwen2.5:14b があることを確認
 ```
+
+> 7B モデルは日本語の漢字を簡体字（例: `大规模`）に変えたり、カタカナをローマ字（例: `tema`）に変えたりすることがあります。プロンプトで言語保持を明示しても 7B では抑えきれないため、既定を 14B にしています。
 
 `text.json` はページ単位のキャッシュで、`{ title, totalPages, pages: [{ pageNo, text, sentences }] }` を持ちます。整形済みのページだけが追加・更新され、`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
 

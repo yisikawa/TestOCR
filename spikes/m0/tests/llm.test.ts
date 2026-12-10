@@ -50,6 +50,19 @@ describe("formatPageWithOllama", () => {
     expect(calls[0]?.body.prompt).not.toContain("chapterTitle");
   });
 
+  it("instructs the model to keep Japanese Japanese and English English", async () => {
+    const { fetchImpl, calls } = fakeFetch([ollamaResponse("本文。")]);
+
+    await formatPageWithOllama(pageContent(1, 0, "本文"), loadConfig({}), fetchImpl);
+
+    const prompt = calls[0]?.body.prompt as string;
+    expect(prompt).toContain("日本語の文は日本語");
+    expect(prompt).toContain("英語の文は英語");
+    expect(prompt).toContain("中国語");
+    expect(prompt).toContain("簡体字");
+    expect(prompt).toContain("「テーマ」を「tema」にしない");
+  });
+
   it("throws on a non-OK response", async () => {
     const { fetchImpl } = fakeFetch([new Response("model not found", { status: 404, statusText: "Not Found" })]);
     await expect(formatPageWithOllama(pageContent(1, 0, "本文"), loadConfig({}), fetchImpl)).rejects.toThrow(/HTTP 404/);

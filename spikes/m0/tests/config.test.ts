@@ -7,8 +7,8 @@ describe("loadConfig", () => {
     expect(config.dataDir).toBe("data/m0");
     expect(config.ocrDpi).toBe(300);
     expect(config.ollamaEndpoint).toBe("http://127.0.0.1:11434");
-    expect(config.ollamaModel).toBe("qwen2.5:7b");
-    expect(config.ollamaTimeoutMs).toBe(120_000);
+    expect(config.ollamaModel).toBe("qwen2.5:14b");
+    expect(config.ollamaTimeoutMs).toBe(300_000);
     expect(config.gptSovitsEndpoint).toBe("http://127.0.0.1:9880");
   });
 
