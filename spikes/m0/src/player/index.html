@@ -5,71 +5,106 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>M0 Player</title>
-  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select{min-height:44px;margin:.25rem}li{padding:.5rem;cursor:pointer}li.current{background:#374151}#sentence{min-height:3em;line-height:1.6;background:#1f2937;padding:.75rem;border-radius:.5rem;margin:.75rem 0}</style>
+  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select{min-height:44px;margin:.25rem}button:disabled{opacity:.4}#progress{color:#9ca3af}#sentence{min-height:3em;line-height:1.6;background:#1f2937;padding:.75rem;border-radius:.5rem;margin:.75rem 0}</style>
 </head>
 <body>
   <h1 id="title">読み込み中…</h1>
+  <p id="progress"></p>
   <p id="sentence" aria-live="polite"></p>
   <div>
-    <button id="play">再生</button><button id="back">−15秒</button><button id="forward">＋15秒</button>
+    <button id="prev">前へ</button><button id="play">再生</button><button id="next">次へ</button>
+    <button id="back">−15秒</button><button id="forward">＋15秒</button>
     <select id="speed"><option value="0.75">0.75x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select>
+    <select id="pageSelect" aria-label="ページ"></select>
   </div>
-  <ol id="chapters"></ol><audio id="audio" preload="metadata" playsinline></audio>
+  <audio id="audio" preload="metadata" playsinline></audio>
   <script>
-    const audio = document.getElementById("audio"), title = document.getElementById("title"), list = document.getElementById("chapters"), sentence = document.getElementById("sentence");
-    let chapters = [], current = 0, currentSentences = [];
+    const audio = document.getElementById("audio"), title = document.getElementById("title"), progress = document.getElementById("progress"),
+      sentence = document.getElementById("sentence"), pageSelect = document.getElementById("pageSelect"),
+      prevButton = document.getElementById("prev"), nextButton = document.getElementById("next");
+    let book = null, pages = [], totalPages = 0, current = 0, currentSentences = [], lastSavedSecond = -1;
     function displayText(text) {
       const lines = (text.match(/\r?\n/g) || []).length;
       return lines > text.length * 0.3 ? text.replace(/\r?\n+/g, "") : text.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
     }
-    const save = () => localStorage.setItem("m0", JSON.stringify({ current, position: audio.currentTime }));
-    async function load() {
-      const response = await fetch("/api/chapters");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      chapters = await response.json();
-      if (chapters.length === 0) { title.textContent = "章がありません"; sentence.textContent = ""; return; }
-      const saved = JSON.parse(localStorage.getItem("m0") || "null");
-      current = Math.min(Math.max(saved?.current ?? 0, 0), chapters.length - 1);
-      render(); playChapter(current, saved?.position ?? 0);
+    function save() {
+      try { localStorage.setItem("m0", JSON.stringify({ pageIndex: current, position: audio.currentTime || 0 })); } catch {}
     }
-    function render() {
-      list.innerHTML = "";
-      chapters.forEach((chapter, index) => {
-        const item = document.createElement("li");
-        item.textContent = chapter.title; item.className = index === current ? "current" : "";
-        item.onclick = () => playChapter(index, 0, true); list.appendChild(item);
-      });
+    function updateNav() {
+      prevButton.disabled = current <= 0;
+      nextButton.disabled = current >= pages.length - 1;
     }
-    function playChapter(index, position = 0, autoplay = false) {
-      current = index; const chapter = chapters[index]; if (!chapter) return;
-      currentSentences = chapter.sentences || [];
-      title.textContent = chapter.title; sentence.textContent = displayText(currentSentences[0]?.text ?? ""); audio.src = chapter.audioUrl;
+    function updateMediaSession(page) {
+      if (!("mediaSession" in navigator)) return;
+      navigator.mediaSession.metadata = new MediaMetadata({ title: book.title, artist: `Page ${page.pageNo} / ${totalPages}`, album: "M0 Player" });
+    }
+    function openPage(index, position = 0, autoplay = false) {
+      const page = pages[index];
+      if (!page) return;
+      current = index;
+      currentSentences = page.sentences || [];
+      progress.textContent = `Page ${page.pageNo} / ${totalPages}`;
+      sentence.textContent = displayText(currentSentences[0]?.text ?? "");
+      pageSelect.value = String(index);
+      updateNav();
       audio.onloadedmetadata = () => {
         audio.currentTime = Math.min(position, audio.duration || position);
-        if (autoplay) audio.play();
-        if ("mediaSession" in navigator) {
-          navigator.mediaSession.metadata = new MediaMetadata({ title: chapter.title, artist: "M0", album: "M0 Player" });
-          navigator.mediaSession.setActionHandler("play", () => audio.play());
-          navigator.mediaSession.setActionHandler("pause", () => audio.pause());
-          navigator.mediaSession.setActionHandler("seekbackward", () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
-          navigator.mediaSession.setActionHandler("seekforward", () => { audio.currentTime += 15; });
-        }
+        if (autoplay) audio.play().catch(() => {});
+        updateMediaSession(page);
+        save();
       };
-      render();
+      audio.src = page.audioUrl;
+    }
+    function renderPageSelect() {
+      pageSelect.innerHTML = "";
+      pages.forEach((page, index) => {
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = `Page ${page.pageNo}`;
+        pageSelect.appendChild(option);
+      });
+      pageSelect.onchange = () => {
+        const index = Number(pageSelect.value);
+        if (Number.isInteger(index) && index !== current) openPage(index, 0, !audio.paused);
+      };
+    }
+    async function load() {
+      const response = await fetch("/api/book");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      book = await response.json();
+      pages = book.pages || [];
+      totalPages = Number(book.totalPages) || 0;
+      title.textContent = book.title;
+      renderPageSelect();
+      if (pages.length === 0) { progress.textContent = "音声がありません"; sentence.textContent = ""; return; }
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem("m0") || "null"); } catch { saved = null; }
+      const savedIndex = Number.isInteger(saved?.pageIndex) ? saved.pageIndex : 0;
+      const savedPosition = Number.isFinite(saved?.position) ? Math.max(0, saved.position) : 0;
+      openPage(Math.min(Math.max(savedIndex, 0), pages.length - 1), savedPosition);
     }
     document.getElementById("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+    prevButton.onclick = () => { if (current > 0) openPage(current - 1, 0, !audio.paused); };
+    nextButton.onclick = () => { if (current < pages.length - 1) openPage(current + 1, 0, !audio.paused); };
     document.getElementById("back").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 15); };
     document.getElementById("forward").onclick = () => { audio.currentTime += 15; };
     document.getElementById("speed").onchange = (event) => { audio.playbackRate = Number(event.target.value); };
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.setActionHandler("play", () => audio.play());
+      navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+      navigator.mediaSession.setActionHandler("seekbackward", () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
+      navigator.mediaSession.setActionHandler("seekforward", () => { audio.currentTime += 15; });
+    }
     audio.addEventListener("pause", save);
     audio.addEventListener("timeupdate", () => {
-      if (Math.floor(audio.currentTime) % 10 === 0) save();
+      const second = Math.floor(audio.currentTime);
+      if (second % 10 === 0 && second !== lastSavedSecond) { lastSavedSecond = second; save(); }
       const ms = audio.currentTime * 1000;
       const item = currentSentences.find((candidate) => ms >= candidate.startMs && ms < candidate.endMs);
       if (item) sentence.textContent = displayText(item.text);
     });
     window.addEventListener("pagehide", save);
-    audio.addEventListener("ended", () => playChapter(current + 1, 0, true));
+    audio.addEventListener("ended", () => { if (current < pages.length - 1) openPage(current + 1, 0, true); });
     load().catch((error) => { title.textContent = String(error); });
   </script>
 </body>

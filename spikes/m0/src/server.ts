@@ -6,14 +6,17 @@ import swagger from "@fastify/swagger";
 import { Type } from "@sinclair/typebox";
 
 export interface PlayerSentence { text: string; startMs: number; endMs: number }
-export interface PlayerChapter { idx: number; title: string; audioUrl: string; durationMs: number; sentences: PlayerSentence[] }
+export interface PlayerPage { pageNo: number; audioUrl: string; durationMs: number; sentences: PlayerSentence[] }
+export interface BookPayload { title: string; totalPages: number; pages: PlayerPage[] }
 
-const ChapterSchema = Type.Object({
-  idx: Type.Number(), title: Type.String(), audioUrl: Type.String(), durationMs: Type.Number(),
+const PageSchema = Type.Object({
+  pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(),
   sentences: Type.Array(Type.Object({ text: Type.String(), startMs: Type.Number(), endMs: Type.Number() })),
 });
 
-export function buildServer(options: { audioDir: string; chapters: PlayerChapter[] }) {
+const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number(), pages: Type.Array(PageSchema) });
+
+export function buildServer(options: { audioDir: string; book: BookPayload }) {
   const app = Fastify({ logger: false });
   void app.register(swagger, { openapi: { info: { title: "M0 Player", version: "0.0.1" } } });
   void app.register(fastifyStatic, { root: join(import.meta.dirname, "player"), prefix: "/" });
@@ -22,11 +25,11 @@ export function buildServer(options: { audioDir: string; chapters: PlayerChapter
   app.after(() => {
     app.get("/health", async () => ({ status: "ok" }));
     app.get("/api/openapi.json", async () => app.swagger());
-    app.get("/api/chapters", { schema: { response: { 200: Type.Array(ChapterSchema) } } }, async () => options.chapters);
-    app.get("/audio/:idx.mp3", async (request, reply) => {
-      const { idx } = request.params as { idx: string };
-      if (!/^\d+$/.test(idx)) return reply.code(404).send({ error: "audio not found" });
-      const path = join(options.audioDir, `chapter_${idx}.mp3`);
+    app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => options.book);
+    app.get("/audio/:page.mp3", async (request, reply) => {
+      const { page } = request.params as { page: string };
+      if (!/^\d+$/.test(page)) return reply.code(404).send({ error: "audio not found" });
+      const path = join(options.audioDir, `chapter_${page}.mp3`);
       let size: number;
       try { size = statSync(path).size; } catch { return reply.code(404).send({ error: "audio not found" }); }
       const headers = { "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "audio/mpeg" };

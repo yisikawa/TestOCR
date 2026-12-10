@@ -1,6 +1,6 @@
 # M0 スパイク（GPT-SoVITS + TypeScript）
 
-横書き日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → Document AI OCR → ローカル Ollama によるテキスト整形・章検出 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
+横書き日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → Document AI OCR → ローカル Ollama によるテキスト整形 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
 
 ## 前提
 
@@ -55,7 +55,7 @@ npx tsx src/cli.ts fetch --path "Books/本.pdf" --slug m0-book
 npx tsx src/cli.ts analyze --slug m0-book
 npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --lang ja --force
 npx tsx src/cli.ts text --slug m0-book --lang ja
-npx tsx src/cli.ts tts --slug m0-book --chapter 0
+npx tsx src/cli.ts tts --slug m0-book --page 9
 npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
 
@@ -63,7 +63,7 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 
 ### テキスト整形（ローカル Ollama）
 
-`text` コマンドは、ページごとの生テキストをローカルの Ollama（`/api/generate`）に送り、読みやすい文章への整形と章検出を行います。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
+`text` コマンドは、ページごとの生テキストをローカルの Ollama（`/api/generate`）に送り、読みやすい文章へ整形します。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
 
 - `M0_OLLAMA_ENDPOINT` — Ollama のエンドポイント（既定 `http://127.0.0.1:11434`）
 - `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:7b`）
@@ -72,6 +72,12 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```powershell
 ollama list   # qwen2.5:7b があることを確認
 ```
+
+`text.json` は `{ title, language, totalPages, pages: [{ pageNo, text, sentences }] }` のページ単位で出力されます。`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
+
+## 音声とプレイヤー（ページ単位）
+
+`tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は音声とタイミングが揃っているページだけを含むブック情報（`/api/book`）を返します。プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページの再生が終わると、音声のある次のページへ自動で進みます。
 
 ## コマンド
 
@@ -132,7 +138,7 @@ src/config.ts   # 環境変数の読み込み（M0Config）
 src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
 src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
 src/pdf.ts      # MuPDF.js による PDF 解析（テキスト層・画像被覆・見開き・TOC）と JPEG 描画
-src/llm.ts      # ローカル Ollama によるページ整形・章検出（テキストは外部送信しない）
+src/llm.ts      # ローカル Ollama によるページ整形（テキストは外部送信しない）
 src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
 src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
 tests/          # Vitest

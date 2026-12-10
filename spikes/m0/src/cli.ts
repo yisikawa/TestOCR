@@ -9,10 +9,10 @@ import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { DocumentAiEngine, loadOcrResult, saveOcrResult } from "./ocr.js";
-import { chapterToDict, detectLanguage, type PageContent } from "./text.js";
-import { buildChaptersFromFormattedPages, formatPagesWithOllama } from "./llm.js";
+import { detectLanguage, type PageContent } from "./text.js";
+import { buildPagesFromFormattedPages, formatPagesWithOllama } from "./llm.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter } from "./tts.js";
-import { buildServer, type PlayerChapter } from "./server.js";
+import { buildServer, type BookPayload, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
   const pages = new Set<number>();
@@ -108,24 +108,26 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
 
 async function cmdText(config: M0Config, slug: string, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
+  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
   const formatted = await formatPagesWithOllama(await loadPageContents(config, slug), config);
   const language = lang === "auto" ? detectLanguage(formatted.map((page) => page.text).join("\n")) : lang;
-  const chapters = buildChaptersFromFormattedPages(formatted, language);
-  await writeFile(join(dir, "text.json"), JSON.stringify({ slug, language, chapters: chapters.map(chapterToDict) }, null, 2));
-  console.log(`language=${language} chapters=${chapters.length}`);
-  for (const chapter of chapters) console.log(`[${chapter.idx}] ${chapter.title} pages=${chapter.startPage}-${chapter.endPage} chars=${chapter.text.length} sentences=${chapter.sentences.length}`);
+  const pages = buildPagesFromFormattedPages(formatted, language);
+  await writeFile(join(dir, "text.json"), JSON.stringify({ title: info.title, language, totalPages: info.pageCount, pages }, null, 2));
+  console.log(`title=${info.title} language=${language} pages=${pages.length}/${info.pageCount}`);
+  for (const page of pages) console.log(`page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
 
-async function cmdTts(config: M0Config, slug: string, chapterIdx: number): Promise<void> {
+async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<void> {
+  if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
-  const payload = await readJson<{ chapters: Array<Record<string, unknown>> }>(join(dir, "text.json"));
-  const raw = payload.chapters.find((chapter) => Number(chapter.idx) === chapterIdx);
-  if (!raw) throw new Error(`chapter not found: ${chapterIdx}`);
+  const payload = await readJson<{ pages: Array<Record<string, unknown>> }>(join(dir, "text.json"));
+  const raw = payload.pages.find((page) => Number(page.pageNo) === pageNo);
+  if (!raw) throw new Error(`page not found: ${pageNo}`);
   const sentences = (raw.sentences as Array<{ text: string; ttsText: string; language: string; paragraphIndex: number }>).map((sentence) => ({ ...sentence }));
   const profile = buildVoiceProfile(config);
   const engine = new GptSovitsEngine(config);
   const result = await synthesizeChapter({
-    chapterIdx, sentences, config, profile, engine,
+    chapterIdx: pageNo, sentences, config, profile, engine,
     cacheDir: join(dir, "tts_cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
   });
   console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${sentences.length}`);
@@ -133,19 +135,23 @@ async function cmdTts(config: M0Config, slug: string, chapterIdx: number): Promi
 
 async function cmdServe(config: M0Config, slug: string, port: number): Promise<void> {
   const dir = bookDir(config, slug);
-  const payload = await readJson<{ chapters: Array<Record<string, unknown>> }>(join(dir, "text.json"));
-  const chapters: PlayerChapter[] = [];
-  for (const chapter of payload.chapters) {
-    const idx = Number(chapter.idx);
-    const audioPath = join(dir, "audio", `chapter_${idx}.mp3`);
-    if (!existsSync(audioPath)) continue;
-    const timings = await readJson<{ sentences: Array<{ text: string; startMs: number; endMs: number }>; durationMs: number }>(join(dir, "timings", `chapter_${idx}.json`));
-    chapters.push({ idx, title: String(chapter.title), audioUrl: `/audio/${idx}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences });
+  const payload = await readJson<{ title: string; totalPages: number; pages: Array<Record<string, unknown>> }>(join(dir, "text.json"));
+  const pages: PlayerPage[] = [];
+  for (const page of payload.pages) {
+    const pageNo = Number(page.pageNo);
+    if (!Number.isInteger(pageNo)) continue;
+    const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
+    const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
+    if (!existsSync(audioPath) || !existsSync(timingsPath)) continue;
+    const timings = await readJson<{ sentences: Array<{ text: string; startMs: number; endMs: number }>; durationMs: number }>(timingsPath);
+    pages.push({ pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences });
   }
-  if (chapters.length === 0) throw new Error("no chapter audio; run tts first");
-  const app = buildServer({ audioDir: join(dir, "audio"), chapters });
+  if (pages.length === 0) throw new Error("no page audio; run tts first");
+  pages.sort((a, b) => a.pageNo - b.pageNo);
+  const book: BookPayload = { title: payload.title, totalPages: payload.totalPages, pages };
+  const app = buildServer({ audioDir: join(dir, "audio"), book });
   await app.listen({ host: "127.0.0.1", port });
-  console.log(`listening on http://127.0.0.1:${port}`);
+  console.log(`listening on http://127.0.0.1:${port} (${pages.length}/${payload.totalPages} pages with audio)`);
 }
 
 async function main(): Promise<void> {
@@ -153,7 +159,7 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       query: { type: "string", default: "" }, path: { type: "string" }, slug: { type: "string" },
-      pages: { type: "string" }, lang: { type: "string", default: "ja" }, chapter: { type: "string", default: "0" },
+      pages: { type: "string" }, lang: { type: "string", default: "ja" }, page: { type: "string", default: "1" },
       port: { type: "string", default: "8000" }, force: { type: "boolean", default: false },
     },
   });
@@ -167,7 +173,7 @@ async function main(): Promise<void> {
     case "analyze": await cmdAnalyze(config, slug); return;
     case "ocr": await cmdOcr(config, slug, values.pages, values.lang, values.force); return;
     case "text": await cmdText(config, slug, values.lang); return;
-    case "tts": await cmdTts(config, slug, Number(values.chapter)); return;
+    case "tts": await cmdTts(config, slug, Number(values.page)); return;
     case "serve": await cmdServe(config, slug, Number(values.port)); return;
     default: throw new Error(`unknown command: ${command ?? "(none)"}`);
   }

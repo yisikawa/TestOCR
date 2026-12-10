@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { buildChaptersFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, type FetchLike, type FormattedPage } from "../src/llm.js";
+import { buildPagesFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, type FetchLike } from "../src/llm.js";
 import type { PageContent } from "../src/text.js";
 
 interface RecordedCall {
@@ -12,8 +12,8 @@ function ollamaResponseRaw(raw: string): Response {
   return new Response(JSON.stringify({ response: raw }), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-function ollamaResponse(chapterTitle: string | null, text: string): Response {
-  return ollamaResponseRaw(JSON.stringify({ chapterTitle, text }));
+function ollamaResponse(text: string): Response {
+  return ollamaResponseRaw(JSON.stringify({ text }));
 }
 
 function fakeFetch(responses: Response[]): { fetchImpl: FetchLike; calls: RecordedCall[] } {
@@ -32,13 +32,13 @@ function pageContent(pageNo: number, part: number, text: string): PageContent {
 }
 
 describe("formatPageWithOllama", () => {
-  it("sends the configured request and parses the JSON response", async () => {
-    const { fetchImpl, calls } = fakeFetch([ollamaResponse("第一章", "整形済みの本文。")]);
+  it("sends the configured request and parses the formatted page", async () => {
+    const { fetchImpl, calls } = fakeFetch([ollamaResponse("整形済みの本文。")]);
     const config = loadConfig({ M0_OLLAMA_ENDPOINT: "http://127.0.0.1:11434/", M0_OLLAMA_MODEL: "qwen2.5:7b" });
 
     const result = await formatPageWithOllama(pageContent(5, 0, "原\n文"), config, fetchImpl);
 
-    expect(result).toEqual({ pageNo: 5, chapterTitle: "第一章", text: "整形済みの本文。" });
+    expect(result).toEqual({ pageNo: 5, text: "整形済みの本文。" });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("http://127.0.0.1:11434/api/generate");
     expect(calls[0]?.body.model).toBe("qwen2.5:7b");
@@ -47,13 +47,7 @@ describe("formatPageWithOllama", () => {
     expect(calls[0]?.body.options).toEqual({ temperature: 0 });
     expect(calls[0]?.body.prompt).toContain("原\n文");
     expect(calls[0]?.body.prompt).toContain("JSON");
-    expect(calls[0]?.body.prompt).toContain("chapterTitle");
-  });
-
-  it("treats a null chapter title as front matter", async () => {
-    const { fetchImpl } = fakeFetch([ollamaResponse(null, "本文だけ。")]);
-    const result = await formatPageWithOllama(pageContent(1, 0, "本文だけ。"), loadConfig({}), fetchImpl);
-    expect(result.chapterTitle).toBeNull();
+    expect(calls[0]?.body.prompt).not.toContain("chapterTitle");
   });
 
   it("throws on a non-OK response", async () => {
@@ -67,7 +61,7 @@ describe("formatPageWithOllama", () => {
   });
 
   it("throws when the parsed JSON lacks text", async () => {
-    const { fetchImpl } = fakeFetch([ollamaResponseRaw(JSON.stringify({ chapterTitle: null }))]);
+    const { fetchImpl } = fakeFetch([ollamaResponseRaw(JSON.stringify({ text: 42 }))]);
     await expect(formatPageWithOllama(pageContent(7, 0, "本文"), loadConfig({}), fetchImpl)).rejects.toThrow(/"text" string/);
   });
 });
@@ -75,8 +69,8 @@ describe("formatPageWithOllama", () => {
 describe("formatPagesWithOllama", () => {
   it("groups parts by page number, sorts, and calls the model sequentially", async () => {
     const { fetchImpl, calls } = fakeFetch([
-      ollamaResponse(null, "ページ1の整形結果。"),
-      ollamaResponse("第二章", "ページ2の整形結果。"),
+      ollamaResponse("ページ1の整形結果。"),
+      ollamaResponse("ページ2の整形結果。"),
     ]);
     const contents = [
       pageContent(2, 1, "前半2"),
@@ -88,8 +82,8 @@ describe("formatPagesWithOllama", () => {
     const formatted = await formatPagesWithOllama(contents, loadConfig({}), fetchImpl);
 
     expect(formatted).toEqual([
-      { pageNo: 1, chapterTitle: null, text: "ページ1の整形結果。" },
-      { pageNo: 2, chapterTitle: "第二章", text: "ページ2の整形結果。" },
+      { pageNo: 1, text: "ページ1の整形結果。" },
+      { pageNo: 2, text: "ページ2の整形結果。" },
     ]);
     expect(calls).toHaveLength(2);
     expect(calls[0]?.body.prompt).toContain("前半1\n後半1");
@@ -104,38 +98,22 @@ describe("formatPagesWithOllama", () => {
   });
 });
 
-describe("buildChaptersFromFormattedPages", () => {
-  const pages: FormattedPage[] = [
-    { pageNo: 1, chapterTitle: null, text: "まえがき1。" },
-    { pageNo: 2, chapterTitle: null, text: "まえがき2。" },
-    { pageNo: 3, chapterTitle: "第一章", text: "一章の本文。続き。" },
-    { pageNo: 4, chapterTitle: "第一章", text: "柱のページ。本文。" },
-    { pageNo: 5, chapterTitle: null, text: "一章の続き。" },
-    { pageNo: 6, chapterTitle: "第二章", text: "二章の本文。" },
-  ];
-
-  it("groups front matter, titled chapters, and running headers", () => {
-    const chapters = buildChaptersFromFormattedPages(pages, "ja");
-    expect(chapters.map((chapter) => [chapter.idx, chapter.title, chapter.startPage, chapter.endPage])).toEqual([
-      [0, "本文", 1, 2],
-      [1, "第一章", 3, 5],
-      [2, "第二章", 6, 6],
-    ]);
-    expect(chapters[1]?.text).toBe("一章の本文。続き。\n\n柱のページ。本文。\n\n一章の続き。");
-    expect(chapters[1]?.sentences.length).toBeGreaterThan(0);
-    expect(chapters[1]?.sentences.every((sentence) => sentence.language === "ja")).toBe(true);
-  });
-
-  it("keeps pages with the same title in one chapter when the title repeats", () => {
-    const chapters = buildChaptersFromFormattedPages([
-      { pageNo: 1, chapterTitle: "序章", text: "はじまり。" },
-      { pageNo: 2, chapterTitle: null, text: "つづき。" },
-      { pageNo: 3, chapterTitle: "序章", text: "柱だけ。" },
+describe("buildPagesFromFormattedPages", () => {
+  it("builds page entries with their own sentences", () => {
+    const pages = buildPagesFromFormattedPages([
+      { pageNo: 1, text: "一文目。二文目。" },
+      { pageNo: 2, text: "English sentence. Another one." },
     ], "ja");
-    expect(chapters.map((chapter) => [chapter.title, chapter.startPage, chapter.endPage])).toEqual([["序章", 1, 3]]);
+
+    expect(pages.map((page) => [page.pageNo, page.text, page.sentences.length])).toEqual([
+      [1, "一文目。二文目。", 2],
+      [2, "English sentence. Another one.", 2],
+    ]);
+    expect(pages[0]?.sentences.every((sentence) => sentence.language === "ja")).toBe(true);
+    expect(pages[1]?.sentences.every((sentence) => sentence.language === "en")).toBe(true);
   });
 
-  it("returns no chapters for no pages", () => {
-    expect(buildChaptersFromFormattedPages([], "ja")).toEqual([]);
+  it("returns no pages for no formatted pages", () => {
+    expect(buildPagesFromFormattedPages([], "ja")).toEqual([]);
   });
 });

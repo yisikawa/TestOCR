@@ -17,11 +17,8 @@ export interface Sentence {
   paragraphIndex: number;
 }
 
-export interface Chapter {
-  idx: number;
-  title: string;
-  startPage: number;
-  endPage: number;
+export interface TextPage {
+  pageNo: number;
   text: string;
   sentences: Sentence[];
 }
@@ -132,11 +129,4 @@ export function buildSentences(text: string, defaultLanguage: string): Sentence[
     }
   });
   return sentences;
-}
-
-export function chapterToDict(chapter: Chapter): Record<string, unknown> {
-  return {
-    idx: chapter.idx, title: chapter.title, startPage: chapter.startPage, endPage: chapter.endPage, text: chapter.text,
-    sentences: chapter.sentences.map((sentence) => ({ text: sentence.text, ttsText: sentence.ttsText, language: sentence.language, paragraphIndex: sentence.paragraphIndex })),
-  };
 }
