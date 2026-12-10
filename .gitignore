@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend build
+node_modules/
+frontend/dist/
+backend/app/static/
+
+# Runtime data and secrets
+data/
+.env
+.env.*
+!.env.example
+config.toml
+*.log
+credentials.json
+token.json
+*service-account*.json
+
+# Claude local settings
+.claude/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
