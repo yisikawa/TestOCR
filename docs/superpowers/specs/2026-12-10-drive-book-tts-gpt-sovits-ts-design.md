@@ -597,7 +597,9 @@ data/
 | 列 | 型 | 説明 |
 |---|---|---|
 | path | TEXT PK | rclone 上のパス |
+| path_normalized | TEXT | 検索用の正規化パス（NFKC / casefold / かな正規化） |
 | name | TEXT | ファイル名 |
+| name_normalized | TEXT | 検索用の正規化ファイル名 |
 | size | INTEGER | バイト |
 | mtime | TEXT | 更新日時 |
 | md5 | TEXT | Drive の MD5 |
@@ -613,7 +615,9 @@ data/
 | source_mtime | TEXT | 取り込み時の更新日時 |
 | source_sha256 | TEXT | 重複判定用 |
 | title | TEXT | 表示タイトル（編集可能） |
+| title_normalized | TEXT | 検索用の正規化タイトル |
 | author | TEXT | 著者（編集可能） |
+| author_normalized | TEXT | 検索用の正規化著者 |
 | language | TEXT | `ja` / `en` / `mixed` |
 | page_count | INTEGER | PDF ページ数 |
 | status | TEXT | `queued` / `downloading` / `analyzing` / `ocr_running` / `text_processing` / `ready` / `error` |
@@ -621,6 +625,9 @@ data/
 | error | TEXT | 直近のエラー |
 | created_at | TEXT | 作成時刻 |
 | updated_at | TEXT | 更新時刻 |
+
+- 検索用の正規化列: `drive_files.name_normalized` / `path_normalized`、`books.title_normalized` / `author_normalized`。保存時に NFKC・casefold・ひらがな→カタカナを適用し、`q` も同じ正規化で部分一致する。それぞれにインデックスを付ける。タイトル・著者の編集時も正規化列を更新する。
+- 先頭ワイルドカードの部分一致はインデックスが効きにくいが、単一ユーザー・数千件規模では許容する。件数が増えたら M2 の FTS5 に移行する。
 
 **book_pages**
 
@@ -682,6 +689,7 @@ data/
 | payload_json | TEXT | ジョブ種別ごとの対象（`chapter_idx`, `chapter_idxs`, `force`, `drive_path` など） |
 | settings_json | TEXT | ジョブ作成時の設定スナップショット（OCR / TTS の関連値） |
 | voice_profile_hash | TEXT | TTS ジョブの声プロファイル。TTS 以外は NULL |
+| attempt | INTEGER | 実行回数（初回 1、retry ごとに +1） |
 | type | TEXT | `import` / `tts_chapter` / `tts_book` / `reprocess` |
 | status | TEXT | `queued` / `running` / `done` / `error` / `canceled` |
 | current | INTEGER | 進捗（ページ / 文） |
@@ -691,6 +699,24 @@ data/
 | cancel_requested | INTEGER | キャンセル要求 |
 | created_at | TEXT | 作成時刻 |
 | updated_at | TEXT | 更新時刻 |
+
+**job_events**
+
+| 列 | 型 | 説明 |
+|---|---|---|
+| id | INTEGER PK | 連番 |
+| job_id | TEXT | jobs.id |
+| seq | INTEGER | ジョブ内の連番 |
+| level | TEXT | `info` / `warn` / `error` |
+| message | TEXT | ページ番号・文番号・エラー種別だけ。本文は書かない |
+| created_at | TEXT | 作成時刻 |
+
+- 1 ジョブあたり既定 500 件まで。古いものから削除する。
+- ジョブの主要イベント（queued / started / stage / progress / retry / error / done / canceled）を記録する。
+- ジョブ削除時に一緒に削除する。
+
+- ジョブ履歴の保持: 完了 / キャンセルは `job_history_days`（既定 90 日）または `job_history_max`（既定 100 件）を超えたら削除する。`error` は `job_error_history_days`（既定 180 日）まで残す。`queued` / `running` は削除しない。
+- 起動時と 1 日 1 回、古いジョブと `job_events` を削除する。UI の「最近のジョブ」は保持範囲内だけを表示する。
 
 **progress**
 
@@ -757,7 +783,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 | GET | `/api/books/{id}/chapters/{idx}/timings` | 文タイミング JSON |
 | PUT | `/api/books/{id}/progress` | 再生位置の保存 |
 | GET | `/api/jobs` | ジョブ一覧（`active=true`） |
-| GET | `/api/jobs/{id}` | ジョブ詳細 |
+| GET | `/api/jobs/{id}` | ジョブ詳細（payload / 進捗 / 直近の `job_events`） |
 | POST | `/api/jobs/{id}/cancel` | キャンセル |
 | POST | `/api/jobs/{id}/retry` | `error` / `canceled` ジョブを同じ payload で再キュー |
 | GET | `/api/events` | SSE（ジョブ・本・章の更新） |
@@ -787,7 +813,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 3. **Drive 検索**: 検索語、再検索、結果一覧（名前・サイズ・更新日時）、取り込みボタン、取り込み済みバッジ。
 4. **本の詳細**: カバー、タイトル・著者・言語、ページ数、章一覧、章ごとの音声状態、全章音声化、再処理、削除。
 5. **プレイヤー**: 再生 / 一時停止、±15 秒、章送り、速度（0.5〜3.0）、スリープタイマー、次章自動再生、本文表示、文ハイライト、タップシーク。
-6. **ジョブ**: 実行中・最近のジョブ、進捗、ログ、キャンセル、`error` / `canceled` の「再開」。
+6. **ジョブ**: 実行中・最近のジョブ、進捗、ログ（直近の `job_events`）、キャンセル、`error` / `canceled` の「再開」。
 7. **ハンバーガーメニュー（設定ドロワー）**: 画面のハンバーガーアイコンから開く。表示 / OCR / 音声 / キャッシュ / 辞書 / アカウントをここに集約する。
 
 #### ハンバーガーメニューと設定の保存
@@ -865,6 +891,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
   - `current` / `total` はジョブ行の値を復元し、キャッシュを走査して実際の進捗に合わせて更新する。
 - `error` / `canceled` のジョブは `POST /api/jobs/{id}/retry` で同じ payload / 設定スナップショットのまま `queued` に戻す。`cancel_requested` を 0 にし、`error` をクリアする。完了済みのページ / 文キャッシュは再利用する。
 - 再試行時に参照音声ファイルやモデルが削除されていた場合は、そのジョブを `error` にし、参照音声の復元を促す。
+- ジョブの主要イベント（queued / started / stage / progress / retry / error / done / canceled）を `job_events` に記録する。本文は書かず、ページ番号・文番号・エラー種別だけにする。1 ジョブ 500 件を上限に古いものから削除する。
 - エラーはジョブに保存し、UI に表示する。ページ単位の OCR 失敗は該当ページを記録して続行し、章単位の TTS 失敗はその章を `error` にする。
 - GPT-SoVITS の停止・OOM・タイムアウトは TTS ジョブのエラーとして扱い、`message` に再起動手順を表示する。
 - SSE で `job.updated` / `book.updated` / `chapter.updated` を配信する。接続ごとのキューが詰まったら古いイベントを捨て、最新状態は API から取り直す。
@@ -1009,6 +1036,11 @@ error / canceled -> queued（POST /api/jobs/{id}/retry）
 | `audio_cache_gb` | `20` | 章音声の上限 |
 | `tts_cache_gb` | `10` | 文キャッシュの上限 |
 | `min_free_disk_gb` | `2` | 新規ジョブ停止の閾値 |
+| `job_history_max` | `100` | 完了 / キャンセルジョブの保持件数 |
+| `job_history_days` | `90` | 完了 / キャンセルジョブの保持日数 |
+| `job_error_history_days` | `180` | `error` ジョブの保持日数 |
+| `job_event_max_per_job` | `500` | 1 ジョブあたりの `job_events` 上限 |
+| `log_retention_days` | `30` | アプリログの保持日数 |
 | `docai_project` | - | GCP プロジェクト |
 | `docai_location` | - | Document AI リージョン |
 | `docai_processor_id` | - | OCR プロセッサ |
@@ -1032,7 +1064,7 @@ error / canceled -> queued（POST /api/jobs/{id}/retry）
 | キャッシュ | `audio_cache_gb`, `tts_cache_gb`, キャッシュ削除（即時） |
 | 辞書 | `user_dictionary` |
 | アカウント | ログアウト |
-| 詳細設定（折りたたみ） | `ocr_jpeg_quality`, `text_layer_min_chars`, `chapter_fallback_chars_ja`, `chapter_fallback_chars_en`, `tts_text_split_method`, `tts_timeout_seconds`, `tts_retry_attempts`, `tts_sentence_pause_ms`, `tts_paragraph_pause_ms`, `audio_bitrate`, `audio_sample_rate`, `audio_channels`, `min_free_disk_gb` |
+| 詳細設定（折りたたみ） | `ocr_jpeg_quality`, `text_layer_min_chars`, `chapter_fallback_chars_ja`, `chapter_fallback_chars_en`, `tts_text_split_method`, `tts_timeout_seconds`, `tts_retry_attempts`, `tts_sentence_pause_ms`, `tts_paragraph_pause_ms`, `audio_bitrate`, `audio_sample_rate`, `audio_channels`, `min_free_disk_gb`, `job_history_max`, `job_history_days`, `job_error_history_days`, `job_event_max_per_job`, `log_retention_days` |
 | 読み取り専用 | `gdrive_remote`, `tts_engine`, `tts_endpoint`, `tts_model_version`, `tts_concurrency` |
 | ファイルのみ | `session_secret`, `app_password_hash`, `docai_*`, `data_dir` |
 
@@ -1126,7 +1158,9 @@ error / canceled -> queued（POST /api/jobs/{id}/retry）
   - 設定の一括保存（`PUT /api/settings`）の検証、voice profile の切り替え、`requires_regeneration`
   - `POST /api/beacon` の settings / progress 保存
   - ジョブ再開（サーバー再起動 / `error` / `canceled`）で、payload / 設定スナップショット / `voice_profile_hash` が保持され、OCR ページ・TTS 文キャッシュが再利用される
-  - `POST /api/jobs/{id}/retry` の状態遷移
+  - `POST /api/jobs/{id}/retry` の状態遷移と `attempt` の増加
+  - 検索の正規化（NFKC / casefold / ひらがな→カタカナ）と `drive_files` / `books` の正規化列
+  - `job_events` の記録、1 ジョブ 500 件の上限、保持期間による削除
 - 統合:
   - `LocalFolderSource` + `FakeOcrEngine` + `FakeGptSovitsServer` で、取り込みから章音声 API までを通す。
   - `FakeGptSovitsServer` は HTTP で WAV を返し、duration を既知にする。ffmpeg で無音 WAV を生成する。
@@ -1205,6 +1239,7 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
 
 - バックエンド: 設定、DB / Drizzle、認証、Drive 一覧 / 検索、取り込みジョブ、MuPDF.js 解析、OCR、テキスト整形、章 / 文分割、GPT-SoVITS TTS、音声結合、タイミング、API、SSE。
 - ジョブの再開（`running -> queued`、`error` / `canceled -> retry`）と payload / 設定スナップショットの永続化。
+- `job_events` の記録・保持期間による削除、`drive_files` / `books` の正規化列とインデックス。
 - フロントエンド: ログイン、ライブラリ、Drive 検索、本の詳細、章一覧、プレイヤー、ジョブ画面、ハンバーガーメニュー（設定ドロワー）。
 - 配信: PWA ビルド、Fastify 静的配信、Caddy 内部 TLS（WireGuard 経由）、Windows 自動起動（GPT-SoVITS → Fastify → Caddy）。
 - 実本 1 冊でエンドツーエンド。
@@ -1339,6 +1374,7 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
   - TTS 並列数は 1。
   - 設定はハンバーガーメニュー（設定ドロワー）に集約し、ドロワーを閉じるときに一括保存する。アプリ終了時は sendBeacon でベストエフォート保存する。
   - 実行履歴からの再開は、ジョブの payload / 設定スナップショット / `voice_profile_hash` を保持し、OCR ページ・TTS 文キャッシュから続行する。`error` / `canceled` は retry API で再キューする。
+  - 実行履歴は `job_events` に記録し、ジョブは件数 / 日数で削除する。検索は正規化列とインデックスを使う。
   - 設計書 v2 が v1 を置き換える。
 - この設計書はドラフト。ユーザーレビュー後に確定する。
 - 承認後、`superpowers:writing-plans` で M0 の実装計画を作成する。既存の M0 計画（edge-tts / Python 前提）は v2 に合わせて差し替える。
