@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { buildPagesFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, upsertTextPage, type FetchLike, type TextState } from "../src/llm.js";
+import { buildPagesFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, listOllamaModels, upsertTextPage, type FetchLike, type TextState } from "../src/llm.js";
 import type { PageContent } from "../src/text.js";
 
 interface RecordedCall {
@@ -19,7 +19,7 @@ function ollamaResponse(text: string): Response {
 function fakeFetch(responses: Response[]): { fetchImpl: FetchLike; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
-    calls.push({ url, body: JSON.parse(String(init.body)) as Record<string, any> });
+    calls.push({ url, body: typeof init.body === "string" ? JSON.parse(init.body) as Record<string, any> : {} });
     const response = responses.shift();
     if (!response) throw new Error("unexpected ollama call");
     return response;
@@ -108,6 +108,29 @@ describe("formatPagesWithOllama", () => {
     const { fetchImpl, calls } = fakeFetch([]);
     expect(await formatPagesWithOllama([], loadConfig({}), fetchImpl)).toEqual([]);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("listOllamaModels", () => {
+  it("returns sorted chat model names and excludes embedding models", async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      new Response(JSON.stringify({ models: [{ name: "qwen2.5:7b" }, { name: "nomic-embed-text:latest" }, { name: "llama3.1:8b" }] }), { status: 200 }),
+    ]);
+
+    const models = await listOllamaModels(loadConfig({}), fetchImpl);
+
+    expect(models).toEqual(["llama3.1:8b", "qwen2.5:7b"]);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:11434/api/tags");
+  });
+
+  it("throws on a non-OK tags response", async () => {
+    const { fetchImpl } = fakeFetch([new Response("down", { status: 502, statusText: "Bad Gateway" })]);
+    await expect(listOllamaModels(loadConfig({}), fetchImpl)).rejects.toThrow(/HTTP 502/);
+  });
+
+  it("throws when the tags response lacks a models array", async () => {
+    const { fetchImpl } = fakeFetch([new Response(JSON.stringify({ models: "nope" }), { status: 200 })]);
+    await expect(listOllamaModels(loadConfig({}), fetchImpl)).rejects.toThrow(/missing a "models" array/);
   });
 });
 

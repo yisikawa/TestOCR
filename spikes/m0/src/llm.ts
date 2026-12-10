@@ -75,6 +75,31 @@ export async function formatPageWithOllama(page: PageContent, config: M0Config, 
   return parseFormattedPage(page.pageNo, raw);
 }
 
+export async function listOllamaModels(config: M0Config, fetchImpl: FetchLike = fetch): Promise<string[]> {
+  const endpoint = config.ollamaEndpoint.replace(/\/+$/, "");
+  const response = await fetchImpl(`${endpoint}/api/tags`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    // Listing models is interactive; do not inherit the long generation timeout.
+    signal: AbortSignal.timeout(Math.min(config.ollamaTimeoutMs, 15_000)),
+  });
+  if (!response.ok) throw new Error(`ollama tags request failed: HTTP ${response.status} ${response.statusText}`);
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("ollama tags returned a non-JSON response");
+  }
+  const models = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).models : undefined;
+  if (!Array.isArray(models)) throw new Error('ollama tags response is missing a "models" array');
+  const names = models
+    .map((model) => (typeof model === "object" && model !== null && typeof (model as Record<string, unknown>).name === "string" ? (model as { name: string }).name : null))
+    .filter((name): name is string => Boolean(name))
+    // Embedding-only models cannot format text; keep them out of the player menu.
+    .filter((name) => !/embed/i.test(name));
+  return [...new Set(names)].sort();
+}
+
 export async function formatPagesWithOllama(contents: PageContent[], config: M0Config, fetchImpl: FetchLike = fetch): Promise<FormattedPage[]> {
   const byPage = new Map<number, PageContent[]>();
   for (const content of contents) {

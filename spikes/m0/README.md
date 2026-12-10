@@ -81,12 +81,17 @@ ollama list   # qwen2.5:14b があることを確認
 
 ## 音声とプレイヤー（オンデマンド）
 
-`tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の 2 つの API を提供します。
+`tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
 - `GET /api/book` — 本の `title` と `totalPages`
 - `POST /api/pages/<pageNo>/prepare` — そのページを必要なら Ollama で整形し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences }` を返す
+- `GET /api/settings` — 現在の設定 `{ ollamaModel }`
+- `POST /api/settings` — `{ ollamaModel }` を保存する（プレイヤーの設定メニューを閉じたときに呼ばれる）
+- `GET /api/models` — Ollama にインストール済みのモデル一覧 `{ models }`（埋め込み専用モデルは除外）
 
 プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページを開くと `準備中…` の後にそのページの整形・音声化が行われて再生されます。整形結果は `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
+
+右上の **☰（設定）** を開くと Ollama のモデルを選択できます。選択はメニューを閉じたときに `POST /api/settings` で保存され、book ディレクトリの `settings.json` に残ります。切り替えは**次に準備するページ**から反映され、すでに整形済みのページは再生成されません。モデル一覧が取得できない場合（Ollama 停止中など）は、現在のモデルだけが表示されます。
 
 ## コマンド
 

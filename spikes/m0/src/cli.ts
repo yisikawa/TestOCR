@@ -10,7 +10,8 @@ import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { DocumentAiEngine, loadOcrResult, saveOcrResult } from "./ocr.js";
 import { detectLanguage, type PageContent, type TextPage } from "./text.js";
-import { buildPagesFromFormattedPages, formatPagesWithOllama, upsertTextPage, type TextState } from "./llm.js";
+import { buildPagesFromFormattedPages, formatPagesWithOllama, listOllamaModels, upsertTextPage, type TextState } from "./llm.js";
+import { loadSettings, saveSettings } from "./settings.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerPage } from "./server.js";
 
@@ -146,8 +147,10 @@ async function cmdText(config: M0Config, slug: string, pageNo: number, lang: str
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
   if (pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo} (total ${info.pageCount})`);
+  const settings = await loadSettings(join(dir, "settings.json"), config.ollamaModel);
+  const runtimeConfig = { ...config, ollamaModel: settings.ollamaModel };
   const state = await loadTextState(dir, info);
-  const page = await formatOnePage(config, dir, info, pageNo, lang);
+  const page = await formatOnePage(runtimeConfig, dir, info, pageNo, lang);
   await saveTextState(dir, upsertTextPage(state, page));
   console.log(`title=${info.title} page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
@@ -174,6 +177,9 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<v
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
+  const settingsPath = join(dir, "settings.json");
+  const settings = await loadSettings(settingsPath, config.ollamaModel);
+  const runtimeConfig = { ...config, ollamaModel: settings.ollamaModel };
   let state = await loadTextState(dir, info);
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
@@ -189,7 +195,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
     }
     if (!page) {
-      page = await formatOnePage(config, dir, info, pageNo, lang);
+      page = await formatOnePage(runtimeConfig, dir, info, pageNo, lang);
       state = upsertTextPage(state, page);
       await saveTextState(dir, state);
     }
@@ -211,9 +217,22 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     return run;
   }
 
-  const app = buildServer({ audioDir: join(dir, "audio"), title: state.title, totalPages: state.totalPages, preparePage });
+  const app = buildServer({
+    audioDir: join(dir, "audio"),
+    title: state.title,
+    totalPages: state.totalPages,
+    preparePage,
+    settings: {
+      getOllamaModel: () => runtimeConfig.ollamaModel,
+      setOllamaModel: async (model: string) => {
+        await saveSettings(settingsPath, { ollamaModel: model });
+        runtimeConfig.ollamaModel = model;
+      },
+      listOllamaModels: () => listOllamaModels(runtimeConfig),
+    },
+  });
   await app.listen({ host: "127.0.0.1", port });
-  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages}`);
+  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages} ollamaModel=${runtimeConfig.ollamaModel}`);
 }
 
 async function main(): Promise<void> {
