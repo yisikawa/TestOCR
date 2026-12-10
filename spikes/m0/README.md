@@ -21,7 +21,7 @@ Copy-Item .env.example .env
 # .env を編集し、GOOGLE_APPLICATION_CREDENTIALS のサービスアカウント JSON を置く
 ```
 
-`data/`、`.env`、資格情報 JSON、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` からの相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
+`data/`、`.env`、資格情報 JSON、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` から実行する前提の相対パス（`../../data/m0`、`../../data/voices/ref_ja.wav`）を指定しています。
 
 ### 参照音声の配置
 
@@ -33,15 +33,15 @@ New-Item -ItemType Directory -Force data/voices | Out-Null
 Copy-Item "D:/LLMProjects/smart_speaker_ts/assets/voices/ref_ja.wav" "data/voices/ref_ja.wav"
 ```
 
-`spikes/m0` から見たパスは `../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
+`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
 
 ## M0 ワークフロー
 
 以下のコマンドはすべて `spikes/m0` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 3 つのパスを確認してください。
 
-- `M0_DATA_DIR=../data/m0` — 中間成果物の保存先
-- `M0_GPT_SOVITS_REFERENCE_WAV=../data/voices/ref_ja.wav` — 参照音声
-- `GOOGLE_APPLICATION_CREDENTIALS=../data/m0/sa.json` — Document AI のサービスアカウント JSON
+- `M0_DATA_DIR=../../data/m0` — 中間成果物の保存先
+- `M0_GPT_SOVITS_REFERENCE_WAV=../../data/voices/ref_ja.wav` — 参照音声
+- `GOOGLE_APPLICATION_CREDENTIALS=../../data/m0/sa.json` — Document AI のサービスアカウント JSON
 
 ```powershell
 cd spikes/m0

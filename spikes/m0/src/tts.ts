@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { M0Config } from "./config.js";
@@ -50,7 +50,7 @@ export class GptSovitsEngine implements TtsEngine {
   async synthesize(text: string, textLang: string, profile: VoiceProfile, outWavPath: string): Promise<void> {
     const endpoint = this.config.gptSovitsEndpoint.replace(/\/+$/, "");
     const body = {
-      text, text_lang: textLang, ref_audio_path: profile.referenceWav, prompt_text: profile.promptText, prompt_lang: profile.promptLang,
+      text, text_lang: textLang, ref_audio_path: resolve(profile.referenceWav), prompt_text: profile.promptText, prompt_lang: profile.promptLang,
       text_split_method: "cut5", batch_size: 1, media_type: "wav", streaming_mode: false, speed_factor: profile.speed, parallel_infer: true,
     };
     let lastError: unknown;
@@ -115,7 +115,9 @@ async function makeSilenceWav(path: string, durationMs: number, config: M0Config
 }
 
 function concatPath(path: string): string {
-  return `'${path.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`;
+  // ffmpeg resolves entries in a concat list relative to the list file's directory,
+  // so the list must contain absolute paths when the cache/audio dirs are relative.
+  return `'${resolve(path).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`;
 }
 
 export interface SynthesizeChapterOptions {

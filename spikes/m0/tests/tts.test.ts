@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, isAbsolute, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { buildVoiceProfile, sentenceCacheKey, synthesizeChapter, type TtsEngine } from "../src/tts.js";
+import { buildVoiceProfile, GptSovitsEngine, sentenceCacheKey, synthesizeChapter, type TtsEngine, type VoiceProfile } from "../src/tts.js";
 
 function makeWav(durationMs: number, sampleRate = 24000): Buffer {
   const dataSize = Math.round((sampleRate * durationMs) / 1000) * 2;
@@ -51,5 +51,26 @@ describe("tts", () => {
     expect(result.timings.sentences[0]!.endMs).toBeLessThanOrEqual(result.timings.sentences[1]!.startMs);
     expect(result.timings.sentences[1]!.startMs).toBeLessThan(result.timings.sentences[1]!.endMs);
     expect(result.timings.durationMs).toBeGreaterThanOrEqual(720);
+  });
+
+  it("sends an absolute ref_audio_path to GPT-SoVITS", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-gsv-"));
+    const ref = join(dir, "ref.wav");
+    writeFileSync(ref, makeWav(1000));
+    const config = loadConfig({ M0_GPT_SOVITS_REFERENCE_WAV: ref, M0_GPT_SOVITS_REFERENCE_TEXT: "参照" });
+    const profile: VoiceProfile = { ...buildVoiceProfile(config), referenceWav: "./relative/ref.wav" };
+    let requestBody: { ref_audio_path?: unknown } | undefined;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      requestBody = JSON.parse(String(init?.body)) as { ref_audio_path?: unknown };
+      return new Response(new Uint8Array(makeWav(300)), { status: 200 });
+    };
+    const engine = new GptSovitsEngine(config, fetchImpl);
+    await engine.synthesize("本文", "ja", profile, join(dir, "out.wav"));
+    expect(requestBody).toBeDefined();
+    const refAudioPath = requestBody!.ref_audio_path;
+    expect(typeof refAudioPath).toBe("string");
+    expect(isAbsolute(refAudioPath as string)).toBe(true);
+    expect(refAudioPath).toBe(resolve("./relative/ref.wav"));
+    expect(profile.referenceWav).toBe("./relative/ref.wav");
   });
 });
