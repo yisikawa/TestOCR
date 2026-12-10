@@ -679,6 +679,9 @@ data/
 |---|---|---|
 | id | TEXT PK | ULID |
 | book_id | TEXT | 対象の本 |
+| payload_json | TEXT | ジョブ種別ごとの対象（`chapter_idx`, `chapter_idxs`, `force`, `drive_path` など） |
+| settings_json | TEXT | ジョブ作成時の設定スナップショット（OCR / TTS の関連値） |
+| voice_profile_hash | TEXT | TTS ジョブの声プロファイル。TTS 以外は NULL |
 | type | TEXT | `import` / `tts_chapter` / `tts_book` / `reprocess` |
 | status | TEXT | `queued` / `running` / `done` / `error` / `canceled` |
 | current | INTEGER | 進捗（ページ / 文） |
@@ -756,6 +759,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 | GET | `/api/jobs` | ジョブ一覧（`active=true`） |
 | GET | `/api/jobs/{id}` | ジョブ詳細 |
 | POST | `/api/jobs/{id}/cancel` | キャンセル |
+| POST | `/api/jobs/{id}/retry` | `error` / `canceled` ジョブを同じ payload で再キュー |
 | GET | `/api/events` | SSE（ジョブ・本・章の更新） |
 | GET | `/api/settings` | 設定・voice profile・参照音声一覧・読み取り専用項目を取得 |
 | PUT | `/api/settings` | ハンバーガーメニューの一括保存（`settings` + `voice`） |
@@ -783,7 +787,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 3. **Drive 検索**: 検索語、再検索、結果一覧（名前・サイズ・更新日時）、取り込みボタン、取り込み済みバッジ。
 4. **本の詳細**: カバー、タイトル・著者・言語、ページ数、章一覧、章ごとの音声状態、全章音声化、再処理、削除。
 5. **プレイヤー**: 再生 / 一時停止、±15 秒、章送り、速度（0.5〜3.0）、スリープタイマー、次章自動再生、本文表示、文ハイライト、タップシーク。
-6. **ジョブ**: 実行中・最近のジョブ、進捗、ログ、キャンセル。
+6. **ジョブ**: 実行中・最近のジョブ、進捗、ログ、キャンセル、`error` / `canceled` の「再開」。
 7. **ハンバーガーメニュー（設定ドロワー）**: 画面のハンバーガーアイコンから開く。表示 / OCR / 音声 / キャッシュ / 辞書 / アカウントをここに集約する。
 
 #### ハンバーガーメニューと設定の保存
@@ -852,7 +856,15 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 - **TTS は並列数 1**。GPU を 1 ジョブで占有する。OCR と TTS を同時に走らせない（単一ワーカー）。
 - 設定はジョブ作成時にスナップショットする。実行中のジョブは開始時の設定・`voice_profile_hash` のまま完了し、新しいジョブから新しい設定を使う。
 - キャンセルはフラグを立て、ページ / 文の区切りで停止する。途中までの OCR JSON と TTS キャッシュは残す。
-- サーバー再起動時、`running` のジョブを `queued` に戻す。OCR はページ単位、TTS は文単位のキャッシュから再開する。
+- サーバー再起動時、`running` のジョブを `queued` に戻す。`payload_json` / `settings_json` / `voice_profile_hash` を保持したまま再キューし、OCR はページ単位、TTS は文単位のキャッシュから再開する。
+- ジョブ作成時に `payload_json`（対象章・強制フラグなど）と `settings_json`（OCR / TTS の設定）、`voice_profile_hash` を保存する。再開・再試行はこのスナップショットを使い、現在の設定には依存しない。新しいジョブだけが新しい設定を使う。
+- 再開アルゴリズム:
+  - `import`: `source.pdf` の存在を確認し、`book_pages` / `ocr/*.json.gz` に完了済みのページがあればスキップする。未完了ページから OCR を続け、テキスト整形・章分割をやり直す。
+  - `tts_chapter` / `tts_book`: `payload_json` の対象章と `voice_profile_hash` を使い、`tts_cache` に完了済みの文音声があればスキップする。未完了の文から合成し、最後に章を再結合する。
+  - `reprocess`: `payload_json` の再処理フラグに従って対象キャッシュを無効化してから、`import` と同じ手順で再開する。
+  - `current` / `total` はジョブ行の値を復元し、キャッシュを走査して実際の進捗に合わせて更新する。
+- `error` / `canceled` のジョブは `POST /api/jobs/{id}/retry` で同じ payload / 設定スナップショットのまま `queued` に戻す。`cancel_requested` を 0 にし、`error` をクリアする。完了済みのページ / 文キャッシュは再利用する。
+- 再試行時に参照音声ファイルやモデルが削除されていた場合は、そのジョブを `error` にし、参照音声の復元を促す。
 - エラーはジョブに保存し、UI に表示する。ページ単位の OCR 失敗は該当ページを記録して続行し、章単位の TTS 失敗はその章を `error` にする。
 - GPT-SoVITS の停止・OOM・タイムアウトは TTS ジョブのエラーとして扱い、`message` に再起動手順を表示する。
 - SSE で `job.updated` / `book.updated` / `chapter.updated` を配信する。接続ごとのキューが詰まったら古いイベントを捨て、最新状態は API から取り直す。
@@ -946,9 +958,11 @@ queued
 queued -> running -> done
                  -> error
                  -> canceled
+error / canceled -> queued（POST /api/jobs/{id}/retry）
 ```
 
-- 再起動時: `running -> queued`。
+- 再起動時: `running -> queued`。payload / 設定スナップショット / `voice_profile_hash` は保持する。
+- `error` / `canceled -> queued` は `POST /api/jobs/{id}/retry`。同じ payload / 設定スナップショットで再キューし、OCR / TTS キャッシュから続行する。
 - キャンセル要求は `cancel_requested=1` を立て、ワーカーが区切りで停止する。
 - GPT-SoVITS の停止・OOM は `error`。再起動後に再実行すると、文キャッシュから再開する。
 
@@ -1048,7 +1062,9 @@ queued -> running -> done
 | 文の TTS が一部失敗 | リトライ後、章を `error` にし、失敗文を表示。再実行でキャッシュ済み文は再利用 |
 | 日英混在文 | 本の既定言語の `text_lang` で読む。英語部分がカタカナ寄りになることを許容。混在文を `auto` にしない |
 | ディスク不足 | 新規ジョブを停止し、キャッシュ削除を促す |
-| サーバー再起動 | 実行中ジョブを再キュー。OCR / TTS キャッシュから再開 |
+| サーバー再起動 | 実行中ジョブを再キュー。payload / 設定スナップショット / `voice_profile_hash` を保持し、OCR / TTS キャッシュから再開 |
+| 失敗 / キャンセルしたジョブ | ジョブ画面の「再開」で `POST /api/jobs/{id}/retry`。同じ payload / 設定スナップショットで再キューし、OCR / TTS キャッシュから続行 |
+| 再開時に参照音声が無い | ジョブを `error` にし、参照音声の復元を促す |
 | 元ファイルの更新 | サイズ・mtime・MD5 の変化を検出し「更新あり」表示。再取り込みは明示操作 |
 | 本の削除 | 確認ダイアログ。DB・元 PDF・OCR JSON・音声を削除。Drive の元ファイルは消さない |
 | 同時に複数の取り込み | キューに積む。ワーカーは 1 つ |
@@ -1109,6 +1125,8 @@ queued -> running -> done
   - MuPDF.js のページ解析（テキスト層・画像ブロック・TOC・暗号化）
   - 設定の一括保存（`PUT /api/settings`）の検証、voice profile の切り替え、`requires_regeneration`
   - `POST /api/beacon` の settings / progress 保存
+  - ジョブ再開（サーバー再起動 / `error` / `canceled`）で、payload / 設定スナップショット / `voice_profile_hash` が保持され、OCR ページ・TTS 文キャッシュが再利用される
+  - `POST /api/jobs/{id}/retry` の状態遷移
 - 統合:
   - `LocalFolderSource` + `FakeOcrEngine` + `FakeGptSovitsServer` で、取り込みから章音声 API までを通す。
   - `FakeGptSovitsServer` は HTTP で WAV を返し、duration を既知にする。ffmpeg で無音 WAV を生成する。
@@ -1186,6 +1204,7 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
 ### M1: MVP
 
 - バックエンド: 設定、DB / Drizzle、認証、Drive 一覧 / 検索、取り込みジョブ、MuPDF.js 解析、OCR、テキスト整形、章 / 文分割、GPT-SoVITS TTS、音声結合、タイミング、API、SSE。
+- ジョブの再開（`running -> queued`、`error` / `canceled -> retry`）と payload / 設定スナップショットの永続化。
 - フロントエンド: ログイン、ライブラリ、Drive 検索、本の詳細、章一覧、プレイヤー、ジョブ画面、ハンバーガーメニュー（設定ドロワー）。
 - 配信: PWA ビルド、Fastify 静的配信、Caddy 内部 TLS（WireGuard 経由）、Windows 自動起動（GPT-SoVITS → Fastify → Caddy）。
 - 実本 1 冊でエンドツーエンド。
@@ -1319,6 +1338,7 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
   - 音声は文単位 GPT-SoVITS → MP3 96kbps / 24kHz / mono → 章結合 + タイミング。
   - TTS 並列数は 1。
   - 設定はハンバーガーメニュー（設定ドロワー）に集約し、ドロワーを閉じるときに一括保存する。アプリ終了時は sendBeacon でベストエフォート保存する。
+  - 実行履歴からの再開は、ジョブの payload / 設定スナップショット / `voice_profile_hash` を保持し、OCR ページ・TTS 文キャッシュから続行する。`error` / `canceled` は retry API で再キューする。
   - 設計書 v2 が v1 を置き換える。
 - この設計書はドラフト。ユーザーレビュー後に確定する。
 - 承認後、`superpowers:writing-plans` で M0 の実装計画を作成する。既存の M0 計画（edge-tts / Python 前提）は v2 に合わせて差し替える。
