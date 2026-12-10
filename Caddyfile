@@ -1,0 +1,10 @@
+# M0 player over HTTPS on the LAN.
+# The certificate is an existing mkcert leaf certificate issued by the mkcert
+# development CA (already trusted by the iPhone). The private key lives outside
+# this repository at D:/LLMProjects/smart_speaker_ts/certs/server.key and must
+# never be committed here.
+https://192.168.111.11 {
+	tls "D:/LLMProjects/smart_speaker_ts/certs/server.crt" "D:/LLMProjects/smart_speaker_ts/certs/server.key"
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8001
+}

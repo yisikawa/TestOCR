@@ -9,6 +9,8 @@
 - ffmpeg / ffprobe
 - GPT-SoVITS v2 の API サーバー（既定 `http://127.0.0.1:9880`）
 - Google Cloud Document AI のプロジェクト・ロケーション・プロセッサ ID
+- Caddy 2.x（HTTPS 配信。実測 `v2.11.9`）
+- mkcert の開発 CA を信頼済みの iPhone（証明書プロファイルの追加インストールは不要）
 
 ## セットアップ
 
@@ -19,7 +21,19 @@ Copy-Item .env.example .env
 # .env を編集し、GOOGLE_APPLICATION_CREDENTIALS のサービスアカウント JSON を置く
 ```
 
-`data/`、`.env`、資格情報 JSON はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` からの相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
+`data/`、`.env`、資格情報 JSON、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` からの相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
+
+### 参照音声の配置
+
+`smart_speaker_ts` の参照音声をリポジトリ直下の `data/voices/` にコピーします（`data/` は `.gitignore` 済みでコミットされません）。
+
+```powershell
+# リポジトリルートで実行
+New-Item -ItemType Directory -Force data/voices | Out-Null
+Copy-Item "D:/LLMProjects/smart_speaker_ts/assets/voices/ref_ja.wav" "data/voices/ref_ja.wav"
+```
+
+`spikes/m0` から見たパスは `../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
 
 ## M0 ワークフロー
 
@@ -41,8 +55,10 @@ npx tsx src/cli.ts analyze --slug m0-book
 npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --lang ja --force
 npx tsx src/cli.ts text --slug m0-book --lang ja
 npx tsx src/cli.ts tts --slug m0-book --chapter 0
-npx tsx src/cli.ts serve --slug m0-book --port 8000
+npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
+
+> ポート 8000 は別プロセスが使用中のため、M0 では `8001` を使います（Caddy の `reverse_proxy` も `127.0.0.1:8001` を指します）。
 
 ## コマンド
 
@@ -51,6 +67,50 @@ npm test        # Vitest
 npm run build   # 型検査（tsc --noEmit）
 npx tsx src/cli.ts doctor   # 外部ツール・資格情報・GPT-SoVITS の疎通確認
 ```
+
+## HTTPS 配信（Caddy + mkcert）
+
+M0 プレイヤーは LAN 上で HTTPS 配信し、iPhone の Safari から開きます。リポジトリルートの `Caddyfile` は既存の mkcert リーフ証明書を明示指定します。
+
+- 証明書: `D:/LLMProjects/smart_speaker_ts/certs/server.crt`
+- 秘密鍵: `D:/LLMProjects/smart_speaker_ts/certs/server.key`（このリポジトリの外。コミットしない）
+- SAN: `DNS:localhost, DNS:DELL-10PRO, IP:127.0.0.1, IP:::1, IP:192.168.111.11`
+- 発行者: mkcert development CA、有効期限: 2029-02-24
+
+iPhone は mkcert の開発 CA を信頼済みのため、Caddy の内部 CA やルート証明書プロファイルのインストールは不要です。
+
+### 1. ファイアウォール（管理者 PowerShell で手動実行）
+
+TCP 443 を LAN サブネットからのみ許可します。このリポジトリの自動化では実行していません。
+
+```powershell
+New-NetFirewallRule -DisplayName "M0 Caddy HTTPS" -Direction Inbound -Protocol TCP -LocalPort 443 -RemoteAddress 192.168.111.0/24 -Action Allow -Profile Any
+```
+
+### 2. プレイヤーと Caddy の起動
+
+PowerShell 1（リポジトリルートから）:
+
+```powershell
+cd spikes/m0
+npx tsx src/cli.ts serve --slug m0-book --port 8001
+```
+
+PowerShell 2（リポジトリルートから）:
+
+```powershell
+caddy run --config Caddyfile --adapter caddyfile
+```
+
+起動前に設定だけを検証する場合:
+
+```powershell
+caddy validate --config Caddyfile --adapter caddyfile
+```
+
+### 3. 動作確認と iPhone への追加
+
+PC または iPhone の Safari で `https://192.168.111.11/health` を開き、`{"status":"ok"}` が返ることを確認します。続いて `https://192.168.111.11/` を開き、共有 → 「ホーム画面に追加」でホーム画面に追加します（M0 には manifest / service worker はありません）。
 
 ## 構成
 
