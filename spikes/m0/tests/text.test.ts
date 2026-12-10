@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChapters, cleanContents, detectChapters, detectLanguage, removeFurigana, splitLongSentence, splitSentencesEn, splitSentencesJa, type PageContent } from "../src/text.js";
+import { buildChapters, buildSentences, cleanContents, detectChapters, detectLanguage, removeFurigana, splitLongSentence, splitSentencesEn, splitSentencesJa, type PageContent } from "../src/text.js";
 
 describe("text", () => {
   it("removes furigana", () => {
@@ -61,5 +61,11 @@ describe("text", () => {
     expect(chapters.map((chapter) => [chapter.title, chapter.startPage])).toEqual([["第1章", 1], ["第2章", 4]]);
     expect(chapters).toHaveLength(2);
     expect(chapters.map((chapter) => chapter.title)).not.toContain("第3章ではこのフレームワークを、基盤とした。");
+  });
+
+  it("skips punctuation-only TTS chunks", () => {
+    const sentences = buildSentences("。\n\nあ。", "ja");
+    expect(sentences).toHaveLength(1);
+    expect(sentences[0]?.ttsText).toBe("あ。");
   });
 });

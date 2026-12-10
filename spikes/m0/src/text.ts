@@ -299,6 +299,7 @@ export function buildSentences(text: string, defaultLanguage: string): Sentence[
     for (const sentence of raw) {
       for (const chunk of splitLongSentence(sentence, language)) {
         const ttsText = normalizeTtsText(chunk);
+        if (!/[\p{L}\p{N}]/u.test(ttsText)) continue;
         if (ttsText) sentences.push({ text: chunk, ttsText, language, paragraphIndex });
       }
     }
