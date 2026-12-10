@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111827">
   <title>M0 Player</title>
-  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select{min-height:44px;margin:.25rem}button:disabled{opacity:.4}#progress{color:#9ca3af}#sentence{min-height:3em;line-height:1.6;background:#1f2937;padding:.75rem;border-radius:.5rem;margin:.75rem 0}</style>
+  <style>body{margin:0;padding:1rem;background:#111827;color:#f9fafb;font-family:sans-serif}button,select,input{min-height:44px;margin:.25rem}button:disabled{opacity:.4}#progress{color:#9ca3af}#sentence{min-height:3em;line-height:1.6;background:#1f2937;padding:.75rem;border-radius:.5rem;margin:.75rem 0}input[type=number]{width:6rem}</style>
 </head>
 <body>
   <h1 id="title">読み込み中…</h1>
@@ -15,80 +15,92 @@
     <button id="prev">前へ</button><button id="play">再生</button><button id="next">次へ</button>
     <button id="back">−15秒</button><button id="forward">＋15秒</button>
     <select id="speed"><option value="0.75">0.75x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select>
-    <select id="pageSelect" aria-label="ページ"></select>
+    <input id="pageInput" type="number" min="1" step="1" inputmode="numeric" aria-label="ページ">
   </div>
   <audio id="audio" preload="metadata" playsinline></audio>
   <script>
     const audio = document.getElementById("audio"), title = document.getElementById("title"), progress = document.getElementById("progress"),
-      sentence = document.getElementById("sentence"), pageSelect = document.getElementById("pageSelect"),
+      sentence = document.getElementById("sentence"), pageInput = document.getElementById("pageInput"),
       prevButton = document.getElementById("prev"), nextButton = document.getElementById("next");
-    let book = null, pages = [], totalPages = 0, current = 0, currentSentences = [], lastSavedSecond = -1;
+    let book = null, totalPages = 0, current = 1, loadedPage = 1, currentSentences = [], lastSavedSecond = -1, prepareToken = 0, preparing = false;
     function displayText(text) {
       const lines = (text.match(/\r?\n/g) || []).length;
       return lines > text.length * 0.3 ? text.replace(/\r?\n+/g, "") : text.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
     }
     function save() {
-      try { localStorage.setItem("m0", JSON.stringify({ pageIndex: current, position: audio.currentTime || 0 })); } catch {}
+      try { localStorage.setItem("m0", JSON.stringify({ page: loadedPage, position: audio.currentTime || 0 })); } catch {}
     }
-    function updateNav() {
-      prevButton.disabled = current <= 0;
-      nextButton.disabled = current >= pages.length - 1;
+    function clampPage(page) {
+      return Math.min(Math.max(Math.trunc(page), 1), Math.max(totalPages, 1));
     }
-    function updateMediaSession(page) {
-      if (!("mediaSession" in navigator)) return;
-      navigator.mediaSession.metadata = new MediaMetadata({ title: book.title, artist: `Page ${page.pageNo} / ${totalPages}`, album: "M0 Player" });
+    function updateControls() {
+      prevButton.disabled = current <= 1;
+      nextButton.disabled = current >= totalPages;
+      pageInput.value = String(current);
     }
-    function openPage(index, position = 0, autoplay = false) {
-      const page = pages[index];
-      if (!page) return;
-      current = index;
-      currentSentences = page.sentences || [];
-      progress.textContent = `Page ${page.pageNo} / ${totalPages}`;
-      sentence.textContent = displayText(currentSentences[0]?.text ?? "");
-      pageSelect.value = String(index);
-      updateNav();
-      audio.onloadedmetadata = () => {
-        audio.currentTime = Math.min(position, audio.duration || position);
-        if (autoplay) audio.play().catch(() => {});
-        updateMediaSession(page);
-        save();
-      };
-      audio.src = page.audioUrl;
+    function updateMediaSession() {
+      if (!("mediaSession" in navigator) || !book) return;
+      navigator.mediaSession.metadata = new MediaMetadata({ title: `${book.title} — Page ${current}/${totalPages}`, artist: "M0", album: "M0 Player" });
     }
-    function renderPageSelect() {
-      pageSelect.innerHTML = "";
-      pages.forEach((page, index) => {
-        const option = document.createElement("option");
-        option.value = String(index);
-        option.textContent = `Page ${page.pageNo}`;
-        pageSelect.appendChild(option);
-      });
-      pageSelect.onchange = () => {
-        const index = Number(pageSelect.value);
-        if (Number.isInteger(index) && index !== current) openPage(index, 0, !audio.paused);
-      };
+    async function prepareAndPlay(page, position = 0, autoplay = false) {
+      if (!totalPages) return;
+      const pageNo = clampPage(page);
+      const token = ++prepareToken;
+      current = pageNo;
+      progress.textContent = `Page ${pageNo} / ${totalPages}`;
+      updateControls();
+      sentence.textContent = "準備中…";
+      preparing = true;
+      if (!audio.paused) audio.pause();
+      try {
+        const response = await fetch(`/api/pages/${pageNo}/prepare`, { method: "POST" });
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`;
+          try { const body = await response.json(); message = body.message || body.error || message; } catch {}
+          throw new Error(message);
+        }
+        const prepared = await response.json();
+        if (token !== prepareToken) return;
+        currentSentences = prepared.sentences || [];
+        sentence.textContent = displayText(currentSentences[0]?.text ?? "");
+        updateMediaSession();
+        audio.onloadedmetadata = () => {
+          loadedPage = pageNo;
+          audio.currentTime = Math.min(position, audio.duration || position);
+          if (autoplay) audio.play().catch(() => {});
+          save();
+        };
+        audio.src = prepared.audioUrl;
+      } catch (error) {
+        if (token !== prepareToken) return;
+        sentence.textContent = String(error instanceof Error ? error.message : error);
+      } finally {
+        if (token === prepareToken) preparing = false;
+      }
     }
     async function load() {
       const response = await fetch("/api/book");
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       book = await response.json();
-      pages = book.pages || [];
       totalPages = Number(book.totalPages) || 0;
       title.textContent = book.title;
-      renderPageSelect();
-      if (pages.length === 0) { progress.textContent = "音声がありません"; sentence.textContent = ""; return; }
+      pageInput.max = String(Math.max(totalPages, 1));
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem("m0") || "null"); } catch { saved = null; }
-      const savedIndex = Number.isInteger(saved?.pageIndex) ? saved.pageIndex : 0;
+      const savedPage = Number.isInteger(saved?.page) ? saved.page : 1;
       const savedPosition = Number.isFinite(saved?.position) ? Math.max(0, saved.position) : 0;
-      openPage(Math.min(Math.max(savedIndex, 0), pages.length - 1), savedPosition);
+      await prepareAndPlay(savedPage, savedPosition, true);
     }
     document.getElementById("play").onclick = () => audio.paused ? audio.play() : audio.pause();
-    prevButton.onclick = () => { if (current > 0) openPage(current - 1, 0, !audio.paused); };
-    nextButton.onclick = () => { if (current < pages.length - 1) openPage(current + 1, 0, !audio.paused); };
+    prevButton.onclick = () => prepareAndPlay(current - 1, 0, true);
+    nextButton.onclick = () => prepareAndPlay(current + 1, 0, true);
     document.getElementById("back").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 15); };
     document.getElementById("forward").onclick = () => { audio.currentTime += 15; };
     document.getElementById("speed").onchange = (event) => { audio.playbackRate = Number(event.target.value); };
+    pageInput.onchange = () => {
+      const page = Number(pageInput.value);
+      if (pageInput.value !== "" && Number.isInteger(page)) prepareAndPlay(page, 0, true); else updateControls();
+    };
     if ("mediaSession" in navigator) {
       navigator.mediaSession.setActionHandler("play", () => audio.play());
       navigator.mediaSession.setActionHandler("pause", () => audio.pause());
@@ -104,7 +116,7 @@
       if (item) sentence.textContent = displayText(item.text);
     });
     window.addEventListener("pagehide", save);
-    audio.addEventListener("ended", () => { if (current < pages.length - 1) openPage(current + 1, 0, true); });
+    audio.addEventListener("ended", () => { if (!preparing && loadedPage < totalPages) prepareAndPlay(loadedPage + 1, 0, true); });
     load().catch((error) => { title.textContent = String(error); });
   </script>
 </body>

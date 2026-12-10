@@ -5,25 +5,32 @@ import { describe, expect, it } from "vitest";
 import { buildServer } from "../src/server.js";
 
 describe("server", () => {
-  it("serves the book, health, openapi, and range audio", async () => {
+  it("serves book info, prepares pages, and streams range audio", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-server-"));
     const audioDir = join(dir, "audio");
     mkdirSync(audioDir, { recursive: true });
     writeFileSync(join(audioDir, "chapter_1.mp3"), Buffer.alloc(5000, 1));
+    const prepared: number[] = [];
     const app = buildServer({
       audioDir,
-      book: {
-        title: "吾輩は猫である",
-        totalPages: 10,
-        pages: [{ pageNo: 1, audioUrl: "/audio/1.mp3", durationMs: 1000, sentences: [] }],
+      title: "吾輩は猫である",
+      totalPages: 10,
+      preparePage: async (pageNo) => {
+        prepared.push(pageNo);
+        return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: 1000, sentences: [{ text: "一文目。", startMs: 0, endMs: 1000 }] };
       },
     });
     await app.ready();
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "ok" });
-    const book = (await app.inject({ method: "GET", url: "/api/book" })).json();
-    expect(book.title).toBe("吾輩は猫である");
-    expect(book.totalPages).toBe(10);
-    expect(book.pages[0].pageNo).toBe(1);
+    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ title: "吾輩は猫である", totalPages: 10 });
+    const prepare = await app.inject({ method: "POST", url: "/api/pages/1/prepare" });
+    expect(prepare.statusCode).toBe(200);
+    expect(prepare.json()).toEqual({ pageNo: 1, audioUrl: "/audio/1.mp3", durationMs: 1000, sentences: [{ text: "一文目。", startMs: 0, endMs: 1000 }] });
+    expect(prepared).toEqual([1]);
+    expect((await app.inject({ method: "POST", url: "/api/pages/abc/prepare" })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/api/pages/0/prepare" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/pages/11/prepare" })).statusCode).toBe(404);
+    expect(prepared).toEqual([1]);
     expect((await app.inject({ method: "GET", url: "/api/chapters" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/openapi.json" })).statusCode).toBe(200);
     const range = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=0-99" } });

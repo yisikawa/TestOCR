@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { buildPagesFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, type FetchLike } from "../src/llm.js";
+import { buildPagesFromFormattedPages, formatPageWithOllama, formatPagesWithOllama, upsertTextPage, type FetchLike, type TextState } from "../src/llm.js";
 import type { PageContent } from "../src/text.js";
 
 interface RecordedCall {
@@ -115,5 +115,25 @@ describe("buildPagesFromFormattedPages", () => {
 
   it("returns no pages for no formatted pages", () => {
     expect(buildPagesFromFormattedPages([], "ja")).toEqual([]);
+  });
+});
+
+describe("upsertTextPage", () => {
+  it("inserts and replaces pages in page order", () => {
+    const state: TextState = {
+      title: "本",
+      totalPages: 5,
+      pages: [
+        { pageNo: 1, text: "一", sentences: [] },
+        { pageNo: 3, text: "三", sentences: [] },
+      ],
+    };
+
+    const inserted = upsertTextPage(state, { pageNo: 2, text: "二", sentences: [] });
+    expect(inserted.pages.map((page) => [page.pageNo, page.text])).toEqual([[1, "一"], [2, "二"], [3, "三"]]);
+
+    const replaced = upsertTextPage(inserted, { pageNo: 1, text: "新しい一", sentences: [] });
+    expect(replaced.pages.map((page) => [page.pageNo, page.text])).toEqual([[1, "新しい一"], [2, "二"], [3, "三"]]);
+    expect(state.pages).toHaveLength(2);
   });
 });

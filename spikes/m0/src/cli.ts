@@ -9,10 +9,10 @@ import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { DocumentAiEngine, loadOcrResult, saveOcrResult } from "./ocr.js";
-import { detectLanguage, type PageContent } from "./text.js";
-import { buildPagesFromFormattedPages, formatPagesWithOllama } from "./llm.js";
-import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter } from "./tts.js";
-import { buildServer, type BookPayload, type PlayerPage } from "./server.js";
+import { detectLanguage, type PageContent, type TextPage } from "./text.js";
+import { buildPagesFromFormattedPages, formatPagesWithOllama, upsertTextPage, type TextState } from "./llm.js";
+import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
+import { buildServer, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
   const pages = new Set<number>();
@@ -36,22 +36,52 @@ export function parsePages(value: string): number[] {
 async function readJson<T>(path: string): Promise<T> { return JSON.parse(await readFile(path, "utf8")) as T; }
 function pad(pageNo: number): string { return String(pageNo).padStart(4, "0"); }
 
-async function loadPageContents(config: M0Config, slug: string): Promise<PageContent[]> {
-  const dir = bookDir(config, slug);
-  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
-  const contents: PageContent[] = [];
-  for (const page of info.pages) {
-    const parts = [0, 1].filter((part) => existsSync(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`)));
-    if (parts.length > 0) {
-      for (const part of parts) {
-        const result = loadOcrResult(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`));
-        contents.push({ pageNo: page.pageNo, part, text: result.text, blocks: result.blocks, width: result.imageWidth, height: result.imageHeight, fromOcr: true });
-      }
-    } else {
-      contents.push({ pageNo: page.pageNo, part: 0, text: page.text, blocks: [], width: 0, height: 0, fromOcr: false });
-    }
-  }
-  return contents;
+function pageContents(dir: string, page: PdfInfo["pages"][number]): PageContent[] {
+  const parts = [0, 1].filter((part) => existsSync(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`)));
+  if (parts.length === 0) return [{ pageNo: page.pageNo, part: 0, text: page.text, blocks: [], width: 0, height: 0, fromOcr: false }];
+  return parts.map((part) => {
+    const result = loadOcrResult(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`));
+    return { pageNo: page.pageNo, part, text: result.text, blocks: result.blocks, width: result.imageWidth, height: result.imageHeight, fromOcr: true };
+  });
+}
+
+function loadPageContents(dir: string, info: PdfInfo, pageNo: number): PageContent[] {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  return pageContents(dir, page);
+}
+
+interface PageTimings {
+  sentences: Array<{ text: string; startMs: number; endMs: number }>;
+  durationMs: number;
+}
+
+async function loadTextState(dir: string, info: PdfInfo): Promise<TextState> {
+  const path = join(dir, "text.json");
+  if (!existsSync(path)) return { title: info.title, totalPages: info.pageCount, pages: [] };
+  const state = await readJson<Partial<TextState>>(path);
+  return {
+    title: typeof state.title === "string" ? state.title : info.title,
+    totalPages: typeof state.totalPages === "number" && Number.isInteger(state.totalPages) ? state.totalPages : info.pageCount,
+    pages: Array.isArray(state.pages) ? state.pages : [],
+  };
+}
+
+async function saveTextState(dir: string, state: TextState): Promise<void> {
+  await writeFile(join(dir, "text.json"), JSON.stringify(state, null, 2));
+}
+
+function pageLanguage(text: string, fallback: string): string {
+  const language = detectLanguage(text);
+  return language === "unknown" ? fallback : language;
+}
+
+async function formatOnePage(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
+  const [formatted] = await formatPagesWithOllama(loadPageContents(dir, info, pageNo), config);
+  if (!formatted) throw new Error(`failed to format page ${pageNo}`);
+  const [page] = buildPagesFromFormattedPages([formatted], pageLanguage(formatted.text, fallbackLanguage));
+  if (!page) throw new Error(`failed to build page ${pageNo}`);
+  return page;
 }
 
 async function cmdDoctor(config: M0Config): Promise<void> {
@@ -106,23 +136,26 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
   }
 }
 
-async function cmdText(config: M0Config, slug: string, lang: string): Promise<void> {
+async function cmdText(config: M0Config, slug: string, pageNo: number, lang: string): Promise<void> {
+  if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
-  const formatted = await formatPagesWithOllama(await loadPageContents(config, slug), config);
-  const language = lang === "auto" ? detectLanguage(formatted.map((page) => page.text).join("\n")) : lang;
-  const pages = buildPagesFromFormattedPages(formatted, language);
-  await writeFile(join(dir, "text.json"), JSON.stringify({ title: info.title, language, totalPages: info.pageCount, pages }, null, 2));
-  console.log(`title=${info.title} language=${language} pages=${pages.length}/${info.pageCount}`);
-  for (const page of pages) console.log(`page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
+  if (pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo} (total ${info.pageCount})`);
+  const state = await loadTextState(dir, info);
+  const page = await formatOnePage(config, dir, info, pageNo, lang);
+  await saveTextState(dir, upsertTextPage(state, page));
+  console.log(`title=${info.title} page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
 
 async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<void> {
   if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
-  const payload = await readJson<{ pages: Array<Record<string, unknown>> }>(join(dir, "text.json"));
+  const textPath = join(dir, "text.json");
+  if (!existsSync(textPath)) throw new Error(`text.json not found; run text --page ${pageNo} first`);
+  const payload = await readJson<{ pages?: Array<Record<string, unknown>> }>(textPath);
+  if (!Array.isArray(payload.pages)) throw new Error("text.json is not page-based; run text --page " + pageNo + " first");
   const raw = payload.pages.find((page) => Number(page.pageNo) === pageNo);
-  if (!raw) throw new Error(`page not found: ${pageNo}`);
+  if (!raw) throw new Error(`page not found in text.json: ${pageNo}; run text --page ${pageNo} first`);
   const sentences = (raw.sentences as Array<{ text: string; ttsText: string; language: string; paragraphIndex: number }>).map((sentence) => ({ ...sentence }));
   const profile = buildVoiceProfile(config);
   const engine = new GptSovitsEngine(config);
@@ -133,25 +166,49 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<v
   console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${sentences.length}`);
 }
 
-async function cmdServe(config: M0Config, slug: string, port: number): Promise<void> {
+async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
-  const payload = await readJson<{ title: string; totalPages: number; pages: Array<Record<string, unknown>> }>(join(dir, "text.json"));
-  const pages: PlayerPage[] = [];
-  for (const page of payload.pages) {
-    const pageNo = Number(page.pageNo);
-    if (!Number.isInteger(pageNo)) continue;
+  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
+  let state = await loadTextState(dir, info);
+  let profile: VoiceProfile | undefined;
+  let engine: GptSovitsEngine | undefined;
+  let queue: Promise<unknown> = Promise.resolve();
+
+  async function prepare(pageNo: number): Promise<PlayerPage> {
+    if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
     const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
     const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
-    if (!existsSync(audioPath) || !existsSync(timingsPath)) continue;
-    const timings = await readJson<{ sentences: Array<{ text: string; startMs: number; endMs: number }>; durationMs: number }>(timingsPath);
-    pages.push({ pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences });
+    let page = state.pages.find((item) => item.pageNo === pageNo);
+    if (page && existsSync(audioPath) && existsSync(timingsPath)) {
+      const timings = await readJson<PageTimings>(timingsPath);
+      return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
+    }
+    if (!page) {
+      page = await formatOnePage(config, dir, info, pageNo, lang);
+      state = upsertTextPage(state, page);
+      await saveTextState(dir, state);
+    }
+    if (!existsSync(audioPath) || !existsSync(timingsPath)) {
+      profile ??= buildVoiceProfile(config);
+      engine ??= new GptSovitsEngine(config);
+      await synthesizeChapter({
+        chapterIdx: pageNo, sentences: page.sentences, config, profile, engine,
+        cacheDir: join(dir, "tts_cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
+      });
+    }
+    const timings = await readJson<PageTimings>(timingsPath);
+    return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
   }
-  if (pages.length === 0) throw new Error("no page audio; run tts first");
-  pages.sort((a, b) => a.pageNo - b.pageNo);
-  const book: BookPayload = { title: payload.title, totalPages: payload.totalPages, pages };
-  const app = buildServer({ audioDir: join(dir, "audio"), book });
+
+  function preparePage(pageNo: number): Promise<PlayerPage> {
+    const run = queue.then(() => prepare(pageNo), () => prepare(pageNo));
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  const app = buildServer({ audioDir: join(dir, "audio"), title: state.title, totalPages: state.totalPages, preparePage });
   await app.listen({ host: "127.0.0.1", port });
-  console.log(`listening on http://127.0.0.1:${port} (${pages.length}/${payload.totalPages} pages with audio)`);
+  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages}`);
 }
 
 async function main(): Promise<void> {
@@ -172,9 +229,9 @@ async function main(): Promise<void> {
     case "fetch": await cmdFetch(config, values.path ?? "", slug); return;
     case "analyze": await cmdAnalyze(config, slug); return;
     case "ocr": await cmdOcr(config, slug, values.pages, values.lang, values.force); return;
-    case "text": await cmdText(config, slug, values.lang); return;
+    case "text": await cmdText(config, slug, Number(values.page), values.lang); return;
     case "tts": await cmdTts(config, slug, Number(values.page)); return;
-    case "serve": await cmdServe(config, slug, Number(values.port)); return;
+    case "serve": await cmdServe(config, slug, Number(values.port), values.lang); return;
     default: throw new Error(`unknown command: ${command ?? "(none)"}`);
   }
 }

@@ -7,16 +7,22 @@ import { Type } from "@sinclair/typebox";
 
 export interface PlayerSentence { text: string; startMs: number; endMs: number }
 export interface PlayerPage { pageNo: number; audioUrl: string; durationMs: number; sentences: PlayerSentence[] }
-export interface BookPayload { title: string; totalPages: number; pages: PlayerPage[] }
 
+const SentenceSchema = Type.Object({ text: Type.String(), startMs: Type.Number(), endMs: Type.Number() });
 const PageSchema = Type.Object({
-  pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(),
-  sentences: Type.Array(Type.Object({ text: Type.String(), startMs: Type.Number(), endMs: Type.Number() })),
+  pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(), sentences: Type.Array(SentenceSchema),
 });
+const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number() });
+const ErrorSchema = Type.Object({ error: Type.String() });
 
-const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number(), pages: Type.Array(PageSchema) });
+export interface BuildServerOptions {
+  audioDir: string;
+  title: string;
+  totalPages: number;
+  preparePage: (pageNo: number) => Promise<PlayerPage>;
+}
 
-export function buildServer(options: { audioDir: string; book: BookPayload }) {
+export function buildServer(options: BuildServerOptions) {
   const app = Fastify({ logger: false });
   void app.register(swagger, { openapi: { info: { title: "M0 Player", version: "0.0.1" } } });
   void app.register(fastifyStatic, { root: join(import.meta.dirname, "player"), prefix: "/" });
@@ -25,7 +31,16 @@ export function buildServer(options: { audioDir: string; book: BookPayload }) {
   app.after(() => {
     app.get("/health", async () => ({ status: "ok" }));
     app.get("/api/openapi.json", async () => app.swagger());
-    app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => options.book);
+    app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => ({ title: options.title, totalPages: options.totalPages }));
+    app.post("/api/pages/:page/prepare", {
+      schema: { response: { 200: PageSchema, 400: ErrorSchema, 404: ErrorSchema } },
+    }, async (request, reply) => {
+      const { page } = request.params as { page: string };
+      if (!/^\d+$/.test(page)) return reply.code(400).send({ error: "invalid page" });
+      const pageNo = Number(page);
+      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > options.totalPages) return reply.code(404).send({ error: "page not found" });
+      return options.preparePage(pageNo);
+    });
     app.get("/audio/:page.mp3", async (request, reply) => {
       const { page } = request.params as { page: string };
       if (!/^\d+$/.test(page)) return reply.code(404).send({ error: "audio not found" });

@@ -6,6 +6,12 @@ export interface FormattedPage {
   text: string;
 }
 
+export interface TextState {
+  title: string;
+  totalPages: number;
+  pages: TextPage[];
+}
+
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 const PROMPT_INSTRUCTIONS = `あなたは日本語の書籍 PDF から OCR で抽出されたページテキストを整える編集者です。次のルールに従ってください。
@@ -93,4 +99,11 @@ export async function formatPagesWithOllama(contents: PageContent[], config: M0C
 
 export function buildPagesFromFormattedPages(pages: FormattedPage[], language: string): TextPage[] {
   return pages.map((page) => ({ pageNo: page.pageNo, text: page.text, sentences: buildSentences(page.text, language) }));
+}
+
+export function upsertTextPage(state: TextState, page: TextPage): TextState {
+  const pages = state.pages.filter((item) => item.pageNo !== page.pageNo);
+  pages.push(page);
+  pages.sort((a, b) => a.pageNo - b.pageNo);
+  return { ...state, pages };
 }

@@ -54,16 +54,18 @@ npx tsx src/cli.ts list --query "本のタイトル"
 npx tsx src/cli.ts fetch --path "Books/本.pdf" --slug m0-book
 npx tsx src/cli.ts analyze --slug m0-book
 npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --lang ja --force
-npx tsx src/cli.ts text --slug m0-book --lang ja
+npx tsx src/cli.ts text --slug m0-book --page 9
 npx tsx src/cli.ts tts --slug m0-book --page 9
 npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
+
+> `text` / `tts` は指定した 1 ページだけを処理する手動コマンドです。`serve` はプレイヤーから要求されたページをその場で整形・音声化するため、通常は `serve` だけでも再生できます。全ページを一括処理するコマンドはありません。
 
 > ポート 8000 は別プロセスが使用中のため、M0 では `8001` を使います（Caddy の `reverse_proxy` も `127.0.0.1:8001` を指します）。
 
 ### テキスト整形（ローカル Ollama）
 
-`text` コマンドは、ページごとの生テキストをローカルの Ollama（`/api/generate`）に送り、読みやすい文章へ整形します。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
+`text --page <pageNo>` は、指定した 1 ページの生テキストだけをローカルの Ollama（`/api/generate`）に送り、読みやすい文章へ整形します。全ページを一括処理するパスはありません。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
 
 - `M0_OLLAMA_ENDPOINT` — Ollama のエンドポイント（既定 `http://127.0.0.1:11434`）
 - `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:7b`）
@@ -73,11 +75,16 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 ollama list   # qwen2.5:7b があることを確認
 ```
 
-`text.json` は `{ title, language, totalPages, pages: [{ pageNo, text, sentences }] }` のページ単位で出力されます。`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
+`text.json` はページ単位のキャッシュで、`{ title, totalPages, pages: [{ pageNo, text, sentences }] }` を持ちます。整形済みのページだけが追加・更新され、`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
 
-## 音声とプレイヤー（ページ単位）
+## 音声とプレイヤー（オンデマンド）
 
-`tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は音声とタイミングが揃っているページだけを含むブック情報（`/api/book`）を返します。プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページの再生が終わると、音声のある次のページへ自動で進みます。
+`tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の 2 つの API を提供します。
+
+- `GET /api/book` — 本の `title` と `totalPages`
+- `POST /api/pages/<pageNo>/prepare` — そのページを必要なら Ollama で整形し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences }` を返す
+
+プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページを開くと `準備中…` の後にそのページの整形・音声化が行われて再生されます。整形結果は `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
 
 ## コマンド
 
