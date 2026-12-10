@@ -33,4 +33,20 @@ describe("text", () => {
     const built = buildChapters([], { 1: "第一章 はじめに\n" + "あ".repeat(1200) + "。二文目です。" }, "ja");
     expect(built[0]?.sentences.length).toBeGreaterThan(0);
   });
+
+  it("dedupes running headings and ignores sentence-like heading candidates", () => {
+    const body = "本文".repeat(600);
+    const pageTexts = {
+      1: `第1章\n${body}`,
+      2: `第1章\n${body}`,
+      3: `第1章\n${body}`,
+      4: `第2章\n${body}`,
+      5: `第2章\n${body}`,
+      6: `第3章ではこのフレームワークを、基盤とした。\n${body}`,
+    };
+    const chapters = detectChapters([], pageTexts);
+    expect(chapters.map((chapter) => [chapter.title, chapter.startPage])).toEqual([["第1章", 1], ["第2章", 4]]);
+    expect(chapters).toHaveLength(2);
+    expect(chapters.map((chapter) => chapter.title)).not.toContain("第3章ではこのフレームワークを、基盤とした。");
+  });
 });

@@ -209,13 +209,26 @@ function fromToc(toc: Array<{ level: number; title: string; page: number }>, pag
 }
 
 const HEADING_PATTERNS = [/^第[0-9０-９一二三四五六七八九十百千]+[章節部話].{0,40}$/, /^(序章|終章|プロローグ|エピローグ|あとがき|まえがき).{0,40}$/, /^(Chapter|CHAPTER|Part|PART)\s+[0-9０-９IVXLCDM]+.*$/];
+const HEADING_SENTENCE_RE = /[、。,.!?！？]/;
+const HEADING_MAX_LENGTH = 30;
+
+function isHeadingCandidate(title: string): boolean {
+  if (title.length > HEADING_MAX_LENGTH || HEADING_SENTENCE_RE.test(title)) return false;
+  return HEADING_PATTERNS.some((pattern) => pattern.test(title));
+}
 
 function fromHeadings(pageTexts: Record<number, string>): Chapter[] {
   const hits: Array<{ page: number; title: string }> = [];
+  const seen = new Set<string>();
   for (const page of Object.keys(pageTexts).map(Number).sort((a, b) => a - b)) {
     for (const line of pageTexts[page]!.split(/\r?\n/)) {
       const title = line.trim();
-      if (title && HEADING_PATTERNS.some((pattern) => pattern.test(title))) { hits.push({ page, title }); break; }
+      if (!title || !isHeadingCandidate(title)) continue;
+      const key = normalizeMatch(title);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hits.push({ page, title });
+      break;
     }
   }
   if (hits.length === 0) return [];
