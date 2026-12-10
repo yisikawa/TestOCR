@@ -75,9 +75,33 @@ export class GptSovitsEngine implements TtsEngine {
   }
 }
 
-async function probeDurationMs(path: string): Promise<number> {
+async function probeChapterDurationMs(path: string): Promise<number> {
   const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path], { encoding: "utf8", windowsHide: true });
-  return Math.round(Number(stdout.trim()) * 1000);
+  const seconds = Number(stdout.trim());
+  if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`ffprobe returned an invalid duration for ${path}: ${JSON.stringify(stdout.trim())}`);
+  return Math.round(seconds * 1000);
+}
+
+async function probeWavDurationMs(path: string): Promise<number> {
+  const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,duration_ts", "-of", "json", path], { encoding: "utf8", windowsHide: true });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error(`ffprobe returned invalid JSON for ${path}: ${JSON.stringify(stdout.trim())}`);
+  }
+  const stream = (parsed as { streams?: Array<{ sample_rate?: unknown; duration_ts?: unknown }> }).streams?.[0];
+  const sampleRate = Number(stream?.sample_rate);
+  const durationTs = Number(stream?.duration_ts);
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0 || !Number.isFinite(durationTs) || durationTs < 0) {
+    throw new Error(`ffprobe could not determine an exact WAV duration for ${path}`);
+  }
+  return Math.round((durationTs / sampleRate) * 1000);
+}
+
+async function normalizeWav(sourcePath: string, targetPath: string, config: M0Config): Promise<void> {
+  await mkdir(dirname(targetPath), { recursive: true });
+  await execFileAsync("ffmpeg", ["-y", "-i", sourcePath, "-ar", String(config.audioSampleRate), "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", targetPath], { windowsHide: true });
 }
 
 async function wavToMp3(wavPath: string, mp3Path: string, config: M0Config): Promise<void> {
@@ -85,9 +109,9 @@ async function wavToMp3(wavPath: string, mp3Path: string, config: M0Config): Pro
   await execFileAsync("ffmpeg", ["-y", "-i", wavPath, "-ar", String(config.audioSampleRate), "-ac", "1", "-b:a", config.audioBitrate, mp3Path], { windowsHide: true });
 }
 
-async function makeSilence(path: string, durationMs: number, config: M0Config): Promise<void> {
+async function makeSilenceWav(path: string, durationMs: number, config: M0Config): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", `anullsrc=r=${config.audioSampleRate}:cl=mono`, "-t", (durationMs / 1000).toFixed(3), "-c:a", "libmp3lame", "-b:a", config.audioBitrate, path], { windowsHide: true });
+  await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", `anullsrc=r=${config.audioSampleRate}:cl=mono`, "-t", (durationMs / 1000).toFixed(3), "-c:a", "pcm_s16le", "-f", "wav", path], { windowsHide: true });
 }
 
 function concatPath(path: string): string {
@@ -109,28 +133,40 @@ export interface ChapterTiming { index: number; text: string; ttsText: string; l
 
 export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   const { sentences, config, profile, engine, cacheDir, audioDir, timingsDir } = options;
+  if (sentences.length === 0) throw new Error("cannot synthesize a chapter with no sentences");
   await mkdir(cacheDir, { recursive: true }); await mkdir(audioDir, { recursive: true }); await mkdir(timingsDir, { recursive: true });
-  const files: Array<{ path: string; pauseMs: number }> = [];
+  const files: Array<{ path: string; durationMs: number; pauseMs: number }> = [];
   for (let index = 0; index < sentences.length; index += 1) {
     const sentence = sentences[index]!;
     const key = sentenceCacheKey(profile.hash, sentence.ttsText);
     const mp3 = join(cacheDir, `${key}.mp3`);
-    const wav = join(cacheDir, `${key}.wav`);
-    if (!existsSync(mp3)) {
-      if (!existsSync(wav)) await engine.synthesize(sentence.ttsText, sentence.language === "en" ? "en" : "ja", profile, wav);
-      await wavToMp3(wav, mp3, config);
-      await unlink(wav).catch(() => undefined);
+    const rawWav = join(cacheDir, `${key}.wav`);
+    const assemblyWav = join(cacheDir, `${key}.asm.wav`);
+    if (!existsSync(assemblyWav)) {
+      if (!existsSync(mp3)) {
+        if (!existsSync(rawWav)) await engine.synthesize(sentence.ttsText, sentence.language === "en" ? "en" : "ja", profile, rawWav);
+        // Normalize to the chapter's PCM format so assembly and timings share a sample-accurate source.
+        await normalizeWav(rawWav, assemblyWav, config);
+      } else {
+        // Old cache with only an MP3: decode it to a normalized WAV. This fallback
+        // may include MP3 encoder delay/padding; caches built from now on keep the
+        // synthesized WAV's exact sample count instead.
+        await normalizeWav(mp3, assemblyWav, config);
+      }
     }
+    if (!existsSync(mp3)) await wavToMp3(assemblyWav, mp3, config);
+    // The raw GPT-SoVITS WAV is no longer needed once the normalized assembly WAV exists.
+    await unlink(rawWav).catch(() => undefined);
     const next = sentences[index + 1];
     const pauseMs = next ? (next.paragraphIndex !== sentence.paragraphIndex ? config.paragraphPauseMs : config.sentencePauseMs) : 0;
-    files.push({ path: mp3, pauseMs });
+    files.push({ path: assemblyWav, durationMs: await probeWavDurationMs(assemblyWav), pauseMs });
   }
   const sequence: string[] = [];
   for (const file of files) {
     sequence.push(file.path);
     if (file.pauseMs > 0) {
-      const silence = join(audioDir, `_silence_${file.pauseMs}.mp3`);
-      if (!existsSync(silence)) await makeSilence(silence, file.pauseMs, config);
+      const silence = join(audioDir, `_silence_${file.pauseMs}.wav`);
+      if (!existsSync(silence)) await makeSilenceWav(silence, file.pauseMs, config);
       sequence.push(silence);
     }
   }
@@ -140,14 +176,17 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   await execFileAsync("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", listPath, "-ar", String(config.audioSampleRate), "-ac", "1", "-b:a", config.audioBitrate, audioPath], { windowsHide: true });
   let cursor = 0;
   const timings: ChapterTiming[] = [];
-  for (const file of files) {
-    const duration = await probeDurationMs(file.path);
-    const sentence = sentences[timings.length]!;
-    timings.push({ index: timings.length, text: sentence.text, ttsText: sentence.ttsText, language: sentence.language, startMs: cursor, endMs: cursor + duration });
-    cursor += duration;
-    if (file.pauseMs > 0) cursor += await probeDurationMs(join(audioDir, `_silence_${file.pauseMs}.mp3`));
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index]!;
+    const sentence = sentences[index]!;
+    const startMs = cursor;
+    const endMs = startMs + file.durationMs;
+    timings.push({ index, text: sentence.text, ttsText: sentence.ttsText, language: sentence.language, startMs, endMs });
+    cursor = endMs + file.pauseMs;
   }
-  const durationMs = await probeDurationMs(audioPath);
+  const probedChapterDurationMs = await probeChapterDurationMs(audioPath);
+  const lastSentenceEndMs = timings[timings.length - 1]!.endMs;
+  const durationMs = Math.max(probedChapterDurationMs, lastSentenceEndMs);
   const timingsPath = join(timingsDir, `chapter_${options.chapterIdx}.json`);
   const payload = { chapterIdx: options.chapterIdx, sentences: timings, durationMs };
   writeFileSync(timingsPath, JSON.stringify(payload, null, 2));

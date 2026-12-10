@@ -44,5 +44,12 @@ describe("tts", () => {
     expect(result.audioPath).toMatch(/chapter_0\.mp3$/);
     expect(result.timings.sentences).toHaveLength(2);
     expect(result.timings.sentences[1]!.startMs).toBeGreaterThan(0);
+    expect(result.timings.sentences[0]!.endMs).toBe(300);
+    expect(result.timings.sentences[1]!.startMs - result.timings.sentences[0]!.endMs).toBe(120);
+    expect(result.timings.sentences[1]!.endMs).toBeLessThanOrEqual(result.durationMs);
+    expect(result.timings.sentences[0]!.startMs).toBeLessThan(result.timings.sentences[0]!.endMs);
+    expect(result.timings.sentences[0]!.endMs).toBeLessThanOrEqual(result.timings.sentences[1]!.startMs);
+    expect(result.timings.sentences[1]!.startMs).toBeLessThan(result.timings.sentences[1]!.endMs);
+    expect(result.timings.durationMs).toBeGreaterThanOrEqual(720);
   });
 });
