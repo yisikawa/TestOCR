@@ -111,8 +111,13 @@ async function cmdFetch(config: M0Config, drivePath: string, slug: string): Prom
 async function cmdAnalyze(config: M0Config, slug: string): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await analyzePdf(join(dir, "source.pdf"), config);
+  const drivePath = join(dir, "drive.json");
+  if (existsSync(drivePath)) {
+    const drive = await readJson<{ name: string }>(drivePath);
+    info.title = drive.name.replace(/\.pdf$/i, "");
+  }
   await writeFile(join(dir, "pages.json"), JSON.stringify(info, null, 2));
-  console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length}`);
+  console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length} title=${info.title}`);
 }
 
 async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, lang: string, force: boolean): Promise<void> {
