@@ -18,6 +18,12 @@ describe("server", () => {
     const range = await app.inject({ method: "GET", url: "/audio/0.mp3", headers: { range: "bytes=0-99" } });
     expect(range.statusCode).toBe(206);
     expect(range.rawPayload.length).toBe(100);
+    const suffix = await app.inject({ method: "GET", url: "/audio/0.mp3", headers: { range: "bytes=-100" } });
+    expect(suffix.statusCode).toBe(206);
+    expect(suffix.headers["content-range"]).toBe("bytes 4900-4999/5000");
+    expect(suffix.rawPayload.length).toBe(100);
+    const emptySuffix = await app.inject({ method: "GET", url: "/audio/0.mp3", headers: { range: "bytes=-" } });
+    expect(emptySuffix.statusCode).toBe(416);
     await app.close();
   });
 });

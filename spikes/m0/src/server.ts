@@ -33,9 +33,19 @@ export function buildServer(options: { audioDir: string; chapters: PlayerChapter
       const range = request.headers.range;
       if (!range) return reply.headers(headers).send(createReadStream(path));
       const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (!match) return reply.code(416).headers({ ...headers, "Content-Range": `bytes */${size}` }).send();
-      const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+      if (!match || (!match[1] && !match[2])) return reply.code(416).headers({ ...headers, "Content-Range": `bytes */${size}` }).send();
+      let start: number;
+      let end: number;
+      if (!match[1]) {
+        // Suffix range: the final N bytes (RFC 9110).
+        const suffixLength = Number(match[2]);
+        if (suffixLength === 0) return reply.code(416).headers({ ...headers, "Content-Range": `bytes */${size}` }).send();
+        start = Math.max(0, size - suffixLength);
+        end = size - 1;
+      } else {
+        start = Number(match[1]);
+        end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+      }
       if (start >= size || start > end) return reply.code(416).headers({ ...headers, "Content-Range": `bytes */${size}` }).send();
       return reply.code(206).headers({ ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) }).send(createReadStream(path, { start, end }));
     });
