@@ -34,9 +34,24 @@ npx tsx src/cli.ts doctor   # 外部ツール・資格情報・GPT-SoVITS の疎
 ```text
 src/config.ts   # 環境変数の読み込み（M0Config）
 src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
+src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
 src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
 src/cli.ts      # CLI エントリポイント（現時点では doctor のみ）
 tests/          # Vitest
 ```
 
 中間成果物は `data/m0/<slug>/` 配下の JSON と音声ファイルに保存します。
+
+## Drive ソース
+
+PDF の取得には rclone を使います。
+
+- `M0_GDRIVE_REMOTE`: rclone のリモート名（既定 `gdrive:`）
+- `M0_GDRIVE_ROOT`: リモート内のルートフォルダ（既定 `Books`）
+
+`gdrive` リモートは `rclone config` で作成し、`scope = drive.readonly` を指定してください（本スパイクは読み取りのみです）。
+
+```powershell
+rclone listremotes
+rclone lsd gdrive:Books
+```
