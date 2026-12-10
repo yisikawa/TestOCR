@@ -125,12 +125,12 @@ export function splitSentencesJa(text: string): string[] {
     const char = text[index]!;
     buffer += char;
     if ("「『（(【".includes(char)) depth += 1;
-    else if ("」』）】".includes(char)) {
+    else if ("」』）】)".includes(char)) {
       depth = Math.max(0, depth - 1);
       if (depth === 0 && index > 0 && "。！？!?".includes(text[index - 1]!)) { sentences.push(buffer.trim()); buffer = ""; }
     } else if (depth === 0 && "。！？!?".includes(char)) {
       let next = index + 1;
-      while (next < text.length && "」』）】".includes(text[next]!)) buffer += text[next++];
+      while (next < text.length && "」』）】)".includes(text[next]!)) buffer += text[next++];
       sentences.push(buffer.trim());
       buffer = "";
       index = next - 1;
@@ -186,17 +186,26 @@ function joinPages(pageTexts: Record<number, string>, start: number, end: number
   return parts.join("\n\n").trim();
 }
 
+function lastPageOf(pageTexts: Record<number, string>): number {
+  return Math.max(...Object.keys(pageTexts).map(Number));
+}
+
+function toChapters(entries: Array<{ page: number; title: string }>, pageTexts: Record<number, string>): Chapter[] {
+  if (entries.length === 0) return [];
+  const lastPage = lastPageOf(pageTexts);
+  return entries.map((entry, index) => {
+    const next = entries[index + 1];
+    const end = next ? Math.max(entry.page, next.page - 1) : lastPage;
+    return { idx: index, title: entry.title.trim(), startPage: entry.page, endPage: end, text: joinPages(pageTexts, entry.page, end), sentences: [] };
+  });
+}
+
 function fromToc(toc: Array<{ level: number; title: string; page: number }>, pageTexts: Record<number, string>): Chapter[] {
   const entries = toc.filter((item) => item.page > 0 && item.level === 1);
   const selected = entries.length > 0 ? entries : toc.filter((item) => item.page > 0);
   if (selected.length === 0) return [];
   selected.sort((a, b) => a.page - b.page);
-  const lastPage = Math.max(...Object.keys(pageTexts).map(Number));
-  return selected.map((entry, index) => {
-    const next = selected[index + 1];
-    const end = next ? Math.max(entry.page, next.page - 1) : lastPage;
-    return { idx: index, title: entry.title.trim(), startPage: entry.page, endPage: end, text: joinPages(pageTexts, entry.page, end), sentences: [] };
-  });
+  return toChapters(selected, pageTexts);
 }
 
 const HEADING_PATTERNS = [/^第[0-9０-９一二三四五六七八九十百千]+[章節部話].{0,40}$/, /^(序章|終章|プロローグ|エピローグ|あとがき|まえがき).{0,40}$/, /^(Chapter|CHAPTER|Part|PART)\s+[0-9０-９IVXLCDM]+.*$/];
@@ -210,12 +219,7 @@ function fromHeadings(pageTexts: Record<number, string>): Chapter[] {
     }
   }
   if (hits.length === 0) return [];
-  const lastPage = Math.max(...Object.keys(pageTexts).map(Number));
-  return hits.map((hit, index) => {
-    const next = hits[index + 1];
-    const end = next ? Math.max(hit.page, next.page - 1) : lastPage;
-    return { idx: index, title: hit.title, startPage: hit.page, endPage: end, text: joinPages(pageTexts, hit.page, end), sentences: [] };
-  });
+  return toChapters(hits, pageTexts);
 }
 
 function byLength(pageTexts: Record<number, string>, fallbackChars: number): Chapter[] {
@@ -232,7 +236,7 @@ function byLength(pageTexts: Record<number, string>, fallbackChars: number): Cha
       buffer = []; start = null; chars = 0;
     }
   }
-  if (buffer.length > 0 && start !== null) chapters.push({ idx: chapters.length, title: `Part ${chapters.length + 1}`, startPage: start, endPage: Math.max(...Object.keys(pageTexts).map(Number)), text: buffer.join("\n\n").trim(), sentences: [] });
+  if (buffer.length > 0 && start !== null) chapters.push({ idx: chapters.length, title: `Part ${chapters.length + 1}`, startPage: start, endPage: lastPageOf(pageTexts), text: buffer.join("\n\n").trim(), sentences: [] });
   return chapters;
 }
 
