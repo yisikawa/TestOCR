@@ -757,10 +757,10 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 | GET | `/api/jobs/{id}` | ジョブ詳細 |
 | POST | `/api/jobs/{id}/cancel` | キャンセル |
 | GET | `/api/events` | SSE（ジョブ・本・章の更新） |
-| GET | `/api/tts/voice` | 現在の voice profile（参照音声・モデル・速度） |
-| PUT | `/api/tts/voice` | 参照音声・速度の変更（新しい voice profile を発行） |
-| GET | `/api/settings` | 設定取得 |
-| PUT | `/api/settings` | 設定更新 |
+| GET | `/api/settings` | 設定・voice profile・参照音声一覧・読み取り専用項目を取得 |
+| PUT | `/api/settings` | ハンバーガーメニューの一括保存（`settings` + `voice`） |
+| POST | `/api/beacon` | 終了時のベストエフォート保存（`settings` / `progress`） |
+| POST | `/api/cache/purge` | キャッシュ削除（`tts` / `audio` / `all`） |
 | GET | `/api/health` | ヘルスチェック（DB / rclone / ffmpeg / MuPDF / GPT-SoVITS / ディスク） |
 
 - エラーは `{ "error": { "code": "...", "message": "..." } }` の形。
@@ -768,6 +768,11 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 - SSE が切れた場合に備え、ジョブと本の状態は 2 秒間隔のポーリングでも取得できる。
 - 音声のレスポンスは認証必須。VPN + セッション Cookie の両方を通す。
 - OpenAPI は `/api/openapi.json`（開発時）またはビルド時に生成し、フロントエンドの型生成に使う。
+- `PUT /api/settings` は `{ settings, voice }` を一括で受け取り、TypeBox で検証して `settings` テーブルに保存する。`voice` が変わった場合は新しい `voice_profile_hash` を発行し、`{ settings, voice, voice_profile_hash, requires_regeneration }` を返す。実行中のジョブには影響せず、新しいジョブから適用する。
+- `GET /api/settings` は `settings`, `voice`, `references`（`data/voices/*.wav` の一覧）, `readonly`（`tts_engine`, `tts_endpoint`, `tts_model_version`, `tts_concurrency`）を返す。
+- `POST /api/beacon` は `navigator.sendBeacon` 専用。`{ type: "settings" | "progress", payload }` を受け取り、設定または再生位置を保存して 204 を返す。same-origin のみ、Cookie 認証、本文は最大 64 KB。秘密情報は受け付けない。
+- `POST /api/cache/purge` は設定ドラフトとは独立した即時操作。UI で確認ダイアログを出す。
+- 設定の保存は「設定ドロワーを閉じる」操作を主経路とし、`pagehide` 時は `POST /api/beacon` でベストエフォート保存する。
 
 ### 7.9 PWA / プレイヤー
 
@@ -779,7 +784,31 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 4. **本の詳細**: カバー、タイトル・著者・言語、ページ数、章一覧、章ごとの音声状態、全章音声化、再処理、削除。
 5. **プレイヤー**: 再生 / 一時停止、±15 秒、章送り、速度（0.5〜3.0）、スリープタイマー、次章自動再生、本文表示、文ハイライト、タップシーク。
 6. **ジョブ**: 実行中・最近のジョブ、進捗、ログ、キャンセル。
-7. **設定**: OCR エンジン、GPT-SoVITS の参照音声・速度、モデル版、ユーザー辞書、キャッシュ上限、キャッシュ削除、テーマ、文字サイズ。
+7. **ハンバーガーメニュー（設定ドロワー）**: 画面のハンバーガーアイコンから開く。表示 / OCR / 音声 / キャッシュ / 辞書 / アカウントをここに集約する。
+
+#### ハンバーガーメニューと設定の保存
+
+- ヘッダーにハンバーガーボタン（`aria-label="メニュー"`, `aria-expanded`）を置く。モバイルは全画面ドロワー、デスクトップは右側のドロワー。
+- ドロワーのグループ:
+  - 表示: テーマ、本文の文字サイズ。
+  - Drive: 検索ルート（`gdrive_root`）。
+  - OCR: OCR エンジン、DPI、見開き分割、強制 OCR、ルビ / 柱 / 目次の除去。
+  - 音声: 参照音声（`data/voices/*.wav` から選択）、参照テキスト、参照言語、速度。モデル版・エンドポイント・並列数は読み取り専用。
+  - キャッシュ: 文キャッシュ / 章音声の上限、「キャッシュを削除」ボタン（即時実行、確認あり）。
+  - 辞書: ユーザー辞書（正規表現 → 読み）の編集。
+  - アカウント: ログアウト。
+  - 詳細設定: 上級者向けの値は折りたたみで表示する。
+- 編集は**ドラフト状態**で行い、変更は即時保存しない。テーマと文字サイズだけはプレビューとして即時反映し、破棄時に元へ戻す。
+- **ドロワーを閉じる操作（背景タップ、Escape、閉じるボタン）を「終了」とみなし、その時点で一括保存する。**
+  - 変更がなければそのまま閉じる。
+  - 変更があれば `PUT /api/settings` に `{ settings, voice }` を 1 回送る。成功で閉じ、失敗時は開いたままエラーを表示する。
+  - 「破棄」は保存せずに閉じる。破棄前に確認する。
+  - 保存中は「保存しています…」を表示し、二重送信を防ぐ。
+- 参照音声・参照テキスト・参照言語・速度を変えると新しい `voice_profile_hash` が発行される。`requires_regeneration=true` のときは「既存の章の音声を作り直しますか？」を表示し、必要なら全章 TTS を提案する。実行中のジョブには影響させず、新しいジョブから適用する。
+- 秘密情報（`session_secret`, `app_password_hash`, `docai_*` の鍵など）は表示しない。`tts_engine`, `tts_endpoint`, `tts_model_version`, `tts_concurrency` は読み取り専用で表示する。
+- アプリ / ページ終了時にドロワーが開いていて未保存の変更がある場合は、`navigator.sendBeacon("/api/beacon", blob)` で `{ type: "settings", payload }` を送る。これはベストエフォートで、主経路はドロワーを閉じたときの保存。
+- ドラフトは `localStorage` に一時保存し、再起動時に復元できる。保存成功で削除する。サーバーの設定を正とする。
+- アクセシビリティ: フォーカストラップ、Escape で閉じる、タップ領域 44 px 以上、`aria-expanded` の更新。
 
 #### プレイヤーの実装方針
 
@@ -787,7 +816,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 - 章音声の URL を切り替え、`currentTime` を復元する。
 - `Media Session API` でロック画面・通知のメタデータと操作（再生 / 一時停止 / 前後章 / ±15 秒）を設定する。
 - 文ハイライトは `timeupdate` を 4 Hz 程度に間引き、タイミング JSON を二分探索して現在文を求める。
-- 再生位置は 10 秒ごと、一時停止時、`visibilitychange` 時にサーバーへ保存する。`sendBeacon` をフォールバックに使う。
+- 再生位置は 10 秒ごと、一時停止時、`visibilitychange` 時に `PUT /api/books/{id}/progress` で保存する。`pagehide` では `navigator.sendBeacon("/api/beacon", ...)` に `{ type: "progress", payload }` を送る。
 - 速度は `audio.playbackRate`。ピッチはブラウザの保持機能に任せる。
 - スリープタイマーは「N 分後」「章の終わり」「本の終わり」から選ぶ。
 - 本文は文ごとに `<span>` で描画し、現在文をハイライトする。自動スクロールはオン / オフ。
@@ -821,6 +850,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 - 取り込みジョブは「ダウンロード → 解析 → OCR → テキスト整形 → 章分割」の段階を持ち、ページ / 章単位で進捗を更新する。
 - TTS ジョブは文単位で進捗を更新する。章の結合後に `ready` にする。
 - **TTS は並列数 1**。GPU を 1 ジョブで占有する。OCR と TTS を同時に走らせない（単一ワーカー）。
+- 設定はジョブ作成時にスナップショットする。実行中のジョブは開始時の設定・`voice_profile_hash` のまま完了し、新しいジョブから新しい設定を使う。
 - キャンセルはフラグを立て、ページ / 文の区切りで停止する。途中までの OCR JSON と TTS キャッシュは残す。
 - サーバー再起動時、`running` のジョブを `queued` に戻す。OCR はページ単位、TTS は文単位のキャッシュから再開する。
 - エラーはジョブに保存し、UI に表示する。ページ単位の OCR 失敗は該当ページを記録して続行し、章単位の TTS 失敗はその章を `error` にする。
@@ -835,6 +865,7 @@ Fastify + TypeBox で実装し、`@fastify/swagger` から OpenAPI を生成す�
 - Cookie: `HttpOnly`, `Secure`, `SameSite=Lax`, 有効期限 30 日。
 - ログイン試行は IP あたり 5 回 / 分に制限する（`@fastify/rate-limit`）。
 - 変更系 API は `Origin` ヘッダーを検証する。SameSite=Lax と併用する。
+- `POST /api/beacon` は same-origin のみ許可し、`settings` / `progress` だけを受け付ける。本文は最大 64 KB、秘密情報は受け付けない。sendBeacon はカスタムヘッダーを付けられないため、Cookie の SameSite=Lax と `Sec-Fetch-Site` / Origin の検証で保護する。
 - Drive は読み取り専用スコープ。本の削除・変更は行わない。
 - サービスアカウント鍵、rclone トークン、パスワードハッシュ、GPT-SoVITS の参照音声パスはバックエンドのみが保持し、フロントエンドには渡さない。ログにも出さない。
 - 本文・OCR テキストをアプリログに記録しない（既定）。エラー時にページ番号とエラー種別のみ記録する。
@@ -976,6 +1007,25 @@ queued -> running -> done
 - `tts_concurrency` は 1 固定。UI から変更できない。
 - `tts_engine` は `gpt_sovits` 固定。将来の拡張用に残す。
 
+### 9.1 ハンバーガーメニューのグループと保存
+
+| グループ | UI から編集できる項目 |
+|---|---|
+| 表示 | テーマ、本文の文字サイズ |
+| Drive | `gdrive_root`（検索ルート） |
+| OCR | `ocr_engine`, `ocr_dpi`, `spread_split`, `force_ocr`, `remove_ruby`, `remove_furigana_parens`, `remove_headers_footers`, `skip_toc_tts` |
+| 音声 | `tts_reference_wav`, `tts_reference_text`, `tts_prompt_lang`, `tts_speed` |
+| キャッシュ | `audio_cache_gb`, `tts_cache_gb`, キャッシュ削除（即時） |
+| 辞書 | `user_dictionary` |
+| アカウント | ログアウト |
+| 詳細設定（折りたたみ） | `ocr_jpeg_quality`, `text_layer_min_chars`, `chapter_fallback_chars_ja`, `chapter_fallback_chars_en`, `tts_text_split_method`, `tts_timeout_seconds`, `tts_retry_attempts`, `tts_sentence_pause_ms`, `tts_paragraph_pause_ms`, `audio_bitrate`, `audio_sample_rate`, `audio_channels`, `min_free_disk_gb` |
+| 読み取り専用 | `gdrive_remote`, `tts_engine`, `tts_endpoint`, `tts_model_version`, `tts_concurrency` |
+| ファイルのみ | `session_secret`, `app_password_hash`, `docai_*`, `data_dir` |
+
+- 設定は設定ドロワーを閉じるときに `PUT /api/settings` で一括保存する。変更はドラフトとして保持し、「破棄」で保存せずに閉じられる。
+- アプリ / ページ終了時は `POST /api/beacon` で未保存分をベストエフォート保存する。
+- 音声関連の設定を変えると新しい `voice_profile_hash` が発行され、既存の章は必要に応じて再生成する。実行中のジョブには影響しない。
+
 ---
 
 ## 10. エラー処理とエッジケース
@@ -1057,12 +1107,15 @@ queued -> running -> done
   - TTS キャッシュキー（参照音声・モデル・速度を含む）
   - GPT-SoVITS リクエストの組み立てと WAV 検証
   - MuPDF.js のページ解析（テキスト層・画像ブロック・TOC・暗号化）
+  - 設定の一括保存（`PUT /api/settings`）の検証、voice profile の切り替え、`requires_regeneration`
+  - `POST /api/beacon` の settings / progress 保存
 - 統合:
   - `LocalFolderSource` + `FakeOcrEngine` + `FakeGptSovitsServer` で、取り込みから章音声 API までを通す。
   - `FakeGptSovitsServer` は HTTP で WAV を返し、duration を既知にする。ffmpeg で無音 WAV を生成する。
   - Fastify の `app.inject` + 一時 SQLite + 一時ディレクトリ。
 - E2E:
   - Playwright でログイン、検索（ローカルソース）、取り込み、ジョブ完了、再生、速度変更、続きから再生、オフライン保存。
+  - ハンバーガーメニューを開き、設定を変更して閉じると保存される。破棄すると保存されない。保存失敗時はドロワーが開いたままになる。
   - モバイルビューポートで実施。
 - 型・静的検査:
   - バックエンド: ESLint、Prettier、`tsc --noEmit`。
@@ -1133,17 +1186,17 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
 ### M1: MVP
 
 - バックエンド: 設定、DB / Drizzle、認証、Drive 一覧 / 検索、取り込みジョブ、MuPDF.js 解析、OCR、テキスト整形、章 / 文分割、GPT-SoVITS TTS、音声結合、タイミング、API、SSE。
-- フロントエンド: ログイン、ライブラリ、Drive 検索、本の詳細、章一覧、プレイヤー、ジョブ画面。
+- フロントエンド: ログイン、ライブラリ、Drive 検索、本の詳細、章一覧、プレイヤー、ジョブ画面、ハンバーガーメニュー（設定ドロワー）。
 - 配信: PWA ビルド、Fastify 静的配信、Caddy 内部 TLS（WireGuard 経由）、Windows 自動起動（GPT-SoVITS → Fastify → Caddy）。
 - 実本 1 冊でエンドツーエンド。
-- GPT-SoVITS の参照音声・速度の設定画面。
+- GPT-SoVITS の参照音声・速度をハンバーガーメニューから設定し、ドロワーを閉じるときに一括保存する。
 - 参照音声・モデル・`api_v2.py` のバージョン固定とバックアップ手順。
 
 ### M2: 仕上げ
 
 - 文ハイライトと本文ビュー。
 - オフライン音声ダウンロード、キャッシュ管理。
-- 設定画面（声、辞書、キャッシュ）。
+- 設定の拡張（辞書の詳細編集、キャッシュの内訳表示）。
 - 章の手動分割・統合・改名。
 - 全文検索（FTS5）。
 - M4B 書き出し（iOS フォールバック）。
@@ -1265,6 +1318,7 @@ M0 の結果で、GPT-SoVITS のモデル / 参照音声 / 文分割 / 音声形
   - ホスト GPU は RTX 3060 12GB。GPT-SoVITS v2 を `127.0.0.1:9880` で常駐。
   - 音声は文単位 GPT-SoVITS → MP3 96kbps / 24kHz / mono → 章結合 + タイミング。
   - TTS 並列数は 1。
+  - 設定はハンバーガーメニュー（設定ドロワー）に集約し、ドロワーを閉じるときに一括保存する。アプリ終了時は sendBeacon でベストエフォート保存する。
   - 設計書 v2 が v1 を置き換える。
 - この設計書はドラフト。ユーザーレビュー後に確定する。
 - 承認後、`superpowers:writing-plans` で M0 の実装計画を作成する。既存の M0 計画（edge-tts / Python 前提）は v2 に合わせて差し替える。
