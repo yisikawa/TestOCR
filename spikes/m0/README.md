@@ -19,7 +19,30 @@ Copy-Item .env.example .env
 # .env を編集し、GOOGLE_APPLICATION_CREDENTIALS のサービスアカウント JSON を置く
 ```
 
-`data/`、`.env`、資格情報 JSON はコミットしません。
+`data/`、`.env`、資格情報 JSON はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` からの相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
+
+## M0 ワークフロー
+
+以下のコマンドはすべて `spikes/m0` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 3 つのパスを確認してください。
+
+- `M0_DATA_DIR=../data/m0` — 中間成果物の保存先
+- `M0_GPT_SOVITS_REFERENCE_WAV=../data/voices/ref_ja.wav` — 参照音声
+- `GOOGLE_APPLICATION_CREDENTIALS=../data/m0/sa.json` — Document AI のサービスアカウント JSON
+
+```powershell
+cd spikes/m0
+Copy-Item .env.example .env
+# .env を編集する（上記 3 つのパスと Document AI のプロジェクト/プロセッサ ID）
+
+npx tsx src/cli.ts doctor
+npx tsx src/cli.ts list --query "本のタイトル"
+npx tsx src/cli.ts fetch --path "Books/本.pdf" --slug m0-book
+npx tsx src/cli.ts analyze --slug m0-book
+npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --lang ja --force
+npx tsx src/cli.ts text --slug m0-book --lang ja
+npx tsx src/cli.ts tts --slug m0-book --chapter 0
+npx tsx src/cli.ts serve --slug m0-book --port 8000
+```
 
 ## コマンド
 
@@ -37,7 +60,7 @@ src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テー
 src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
 src/pdf.ts      # MuPDF.js による PDF 解析（テキスト層・画像被覆・見開き・TOC）と JPEG 描画
 src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
-src/cli.ts      # CLI エントリポイント（現時点では doctor のみ）
+src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
 tests/          # Vitest
 ```
 
