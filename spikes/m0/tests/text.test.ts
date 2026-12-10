@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChapters, cleanContents, detectChapters, detectLanguage, removeFurigana, splitSentencesEn, splitSentencesJa, type PageContent } from "../src/text.js";
+import { buildChapters, cleanContents, detectChapters, detectLanguage, removeFurigana, splitLongSentence, splitSentencesEn, splitSentencesJa, type PageContent } from "../src/text.js";
 
 describe("text", () => {
   it("removes furigana", () => {
@@ -32,6 +32,19 @@ describe("text", () => {
     expect(chapters.map((chapter) => [chapter.title, chapter.startPage, chapter.endPage])).toEqual([["第一章", 1, 2], ["第二章", 3, 4]]);
     const built = buildChapters([], { 1: "第一章 はじめに\n" + "あ".repeat(1200) + "。二文目です。" }, "ja");
     expect(built[0]?.sentences.length).toBeGreaterThan(0);
+  });
+
+  it("hard-caps long sentences without commas", () => {
+    const ja = "あ".repeat(689) + "。";
+    const jaChunks = splitLongSentence(ja, "ja");
+    expect(jaChunks.every((chunk) => chunk.length <= 300)).toBe(true);
+    expect(jaChunks.every((chunk) => chunk.length > 0)).toBe(true);
+    expect(jaChunks.join("")).toBe(ja);
+
+    const en = "word ".repeat(130);
+    const enChunks = splitLongSentence(en, "en");
+    expect(enChunks.every((chunk) => chunk.length <= 500)).toBe(true);
+    expect(enChunks.every((chunk) => chunk.length > 0)).toBe(true);
   });
 
   it("dedupes running headings and ignores sentence-like heading candidates", () => {

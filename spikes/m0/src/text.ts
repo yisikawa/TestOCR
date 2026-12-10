@@ -164,6 +164,23 @@ export function splitSentencesEn(text: string): string[] {
   return sentences;
 }
 
+function hardCapChunk(chunk: string, limit: number, language: string): string[] {
+  const chunks: string[] = [];
+  let rest = chunk;
+  while (rest.length > limit) {
+    let splitAt = limit;
+    if (language === "en") {
+      const space = rest.lastIndexOf(" ", limit);
+      if (space > limit / 2) splitAt = space;
+    }
+    const head = rest.slice(0, splitAt);
+    if (head.trim()) chunks.push(head.trim());
+    rest = language === "en" ? rest.slice(splitAt).replace(/^ +/, "") : rest.slice(splitAt);
+  }
+  if (rest.trim()) chunks.push(rest.trim());
+  return chunks;
+}
+
 export function splitLongSentence(sentence: string, language: string): string[] {
   const limit = language === "en" ? 500 : 300;
   if (sentence.length <= limit) return [sentence];
@@ -173,7 +190,7 @@ export function splitLongSentence(sentence: string, language: string): string[] 
     if (current && current.length + part.length > limit) { chunks.push(current); current = part; } else current += part;
   }
   if (current) chunks.push(current);
-  return chunks.map((chunk) => chunk.trim()).filter(Boolean);
+  return chunks.flatMap((chunk) => hardCapChunk(chunk, limit, language)).map((chunk) => chunk.trim()).filter(Boolean);
 }
 
 export function normalizeTtsText(text: string): string {
