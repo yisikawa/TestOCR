@@ -105,6 +105,67 @@ export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number,
   return { pageNo, text, sentences: buildSentences(text, language) };
 }
 
+export async function ensurePageImages(
+  config: M0Config,
+  dir: string,
+  info: PdfInfo,
+  pageNo: number,
+): Promise<string[]> {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  const tmp = join(dir, "tmp");
+  if (!page.isSpread) {
+    const out = join(tmp, `p${pad(pageNo)}.jpg`);
+    if (!existsSync(out)) {
+      await renderPageJpeg(join(dir, "source.pdf"), pageNo, out, config.ocrDpi, config.ocrJpegQuality);
+    }
+    return [out];
+  }
+  const first = info.writingDirection === "horizontal" ? "left" : "right";
+  const second = first === "left" ? "right" : "left";
+  const paths = [
+    join(tmp, `p${pad(pageNo)}_${first}.jpg`),
+    join(tmp, `p${pad(pageNo)}_${second}.jpg`),
+  ];
+  if (!paths.every((path) => existsSync(path))) {
+    await renderSpreadHalves(
+      join(dir, "source.pdf"),
+      pageNo,
+      tmp,
+      config.ocrDpi,
+      info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
+      config.ocrJpegQuality,
+    );
+  }
+  return paths;
+}
+
+export function sentenceCountsByPart(
+  dir: string,
+  info: PdfInfo,
+  pageNo: number,
+  fallbackLanguage: string,
+): number[] | null {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) return null;
+  const partCount = page.isSpread ? 2 : 1;
+  const counts: number[] = [];
+  for (let part = 0; part < partCount; part += 1) {
+    const path = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
+    if (!existsSync(path)) return null;
+    let result;
+    try {
+      result = loadOcrResult(path);
+    } catch {
+      return null;
+    }
+    if (result.engine !== "glm-ocr") return null;
+    const text = result.text.trim();
+    counts.push(text ? buildSentences(text, pageLanguage(text, fallbackLanguage)).length : 0);
+  }
+  return counts;
+}
+
 async function textPageFor(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
   await ensurePageOcr(config, dir, info, pageNo, false);
   const page = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);

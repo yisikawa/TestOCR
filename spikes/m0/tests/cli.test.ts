@@ -1,20 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { buildTextPageFromOcr, ensurePageOcr, ocrPages, parsePages } from "../src/cli.js";
+import { buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
 
-async function makeImagePdf(path: string, pageCount = 1): Promise<void> {
+async function makeImagePdf(path: string, pageCount = 1, size: [number, number] = [595, 842]): Promise<void> {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0GQAAAAASUVORK5CYII=", "base64");
   const pdf = await PDFDocument.create();
   const image = await pdf.embedPng(png);
   for (let index = 0; index < pageCount; index += 1) {
-    const page = pdf.addPage([595, 842]);
-    page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+    const page = pdf.addPage(size);
+    page.drawImage(image, { x: 0, y: 0, width: size[0], height: size[1] });
   }
   writeFileSync(path, await pdf.save());
 }
@@ -138,5 +138,84 @@ describe("buildTextPageFromOcr", () => {
     const page = buildTextPageFromOcr(dir, info, 1, "ja");
     expect(page.text).toBe("現在の本文です。");
     expect(page.text).not.toContain("古い");
+  });
+});
+
+describe("ensurePageImages", () => {
+  it("renders one image for a single page and reuses it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    const first = await ensurePageImages(config, dir, info, 1);
+    expect(first).toHaveLength(1);
+    expect(existsSync(first[0]!)).toBe(true);
+    const before = statSync(first[0]!).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await ensurePageImages(config, dir, info, 1);
+    expect(second).toEqual(first);
+    expect(statSync(first[0]!).mtimeMs).toBe(before);
+  });
+
+  it("renders right-to-left halves for a vertical spread", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-spread-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path, 1, [842, 595]);
+    const config = loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "vertical" });
+    const info = await analyzePdf(path, config);
+    expect(info.pages[0]?.isSpread).toBe(true);
+    const images = await ensurePageImages(config, dir, info, 1);
+    expect(images).toHaveLength(2);
+    expect(images[0]).toContain("_right.jpg");
+    expect(images[1]).toContain("_left.jpg");
+    expect(images.every((image) => existsSync(image))).toBe(true);
+  });
+
+  it("renders left-to-right halves for a horizontal spread", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-horizontal-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path, 1, [842, 595]);
+    const config = loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "horizontal" });
+    const info = await analyzePdf(path, config);
+    const images = await ensurePageImages(config, dir, info, 1);
+    expect(images[0]).toContain("_left.jpg");
+    expect(images[1]).toContain("_right.jpg");
+  });
+});
+
+describe("sentenceCountsByPart", () => {
+  it("counts sentences per part for a spread", () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-counts-"));
+    saveOcrResult({ text: "右一文。右二文。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_0.json.gz"));
+    saveOcrResult({ text: "左一文。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_1.json.gz"));
+    const info: PdfInfo = {
+      path: join(dir, "source.pdf"),
+      title: "t",
+      pageCount: 1,
+      writingDirection: "vertical",
+      toc: [],
+      pages: [{ pageNo: 1, width: 100, height: 100, isSpread: true }],
+    };
+    expect(sentenceCountsByPart(dir, info, 1, "ja")).toEqual([2, 1]);
+    expect(buildTextPageFromOcr(dir, info, 1, "ja").sentences).toHaveLength(3);
+  });
+
+  it("returns null for a non-glm-ocr cache or a missing part", () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-counts-null-"));
+    saveOcrResult({ text: "旧エンジン。", engine: "documentai", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_0.json.gz"));
+    saveOcrResult({ text: "左。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_1.json.gz"));
+    const info: PdfInfo = {
+      path: join(dir, "source.pdf"),
+      title: "t",
+      pageCount: 1,
+      writingDirection: "vertical",
+      toc: [],
+      pages: [{ pageNo: 1, width: 100, height: 100, isSpread: true }],
+    };
+    expect(sentenceCountsByPart(dir, info, 1, "ja")).toBeNull();
+
+    const emptyDir = mkdtempSync(join(tmpdir(), "m0-cli-counts-missing-"));
+    expect(sentenceCountsByPart(emptyDir, info, 1, "ja")).toBeNull();
   });
 });
