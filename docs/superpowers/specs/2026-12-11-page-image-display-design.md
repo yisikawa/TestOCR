@@ -56,12 +56,12 @@
 ```ts
 export async function ensurePageImages(
   config: M0Config, dir: string, info: PdfInfo, pageNo: number,
-): Promise<RenderedImage[]>
+): Promise<string[]>
 ```
 
 - 見開き: `renderSpreadHalves` で `tmp/p####_right.jpg` / `tmp/p####_left.jpg` を描画（順序は `writingDirection`。既存ファイルはスキップ）
 - 非見開き: `renderPageJpeg` で `tmp/p####.jpg`
-- 返り値は **part 順の配列**（`[0] = 読み順の先頭`）。`RenderedImage` の `path` / `width` / `height` を利用
+- 返り値は **part 順のファイルパス配列**（`[0] = 読み順の先頭`）
 
 ```ts
 export function sentenceCountsByPart(
