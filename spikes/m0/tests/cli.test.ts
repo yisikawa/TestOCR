@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, audioUrlFor, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -304,6 +304,12 @@ describe("assignSentenceParts", () => {
 
   it("omits parts when counts are null", () => {
     expect(assignSentenceParts(sentences, null).every((sentence) => sentence.part === undefined)).toBe(true);
+  });
+});
+
+describe("audioUrlFor", () => {
+  it("builds a versioned audio URL", () => {
+    expect(audioUrlFor(9, "a".repeat(64))).toBe("/audio/9.mp3?v=aaaaaaaa");
   });
 });
 

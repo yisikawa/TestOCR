@@ -310,6 +310,10 @@ export function assignSentenceParts(
   return sentences.map((sentence, index) => ({ ...sentence, part: parts[index] }));
 }
 
+export function audioUrlFor(pageNo: number, fingerprint: string): string {
+  return `/audio/${pageNo}.mp3?v=${shortFingerprint(fingerprint)}`;
+}
+
 function resolvePageImage(dir: string, info: PdfInfo, pageNo: number, part: number): string | null {
   const paths = imagePathsForPage(dir, info, pageNo);
   if (!paths || !Number.isInteger(part) || part < 0 || part >= paths.length) return null;
@@ -435,35 +439,46 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   async function prepare(pageNo: number): Promise<PlayerPage> {
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
     const images = await prepareImages(config, dir, info, pageNo);
+    state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+    const page = state.pages.find((item) => item.pageNo === pageNo);
+    if (!page?.fingerprint) throw new Error(`page ${pageNo} has no text fingerprint`);
+    profile ??= buildVoiceProfile(config);
+    const audioFp = audioFingerprint(page.fingerprint, profile.hash, config);
     const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
     const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
-    let page = state.pages.find((item) => item.pageNo === pageNo);
-    if (page?.fingerprint && existsSync(audioPath) && existsSync(timingsPath)) {
-      const timings = await readJson<PageTimings>(timingsPath);
-      const counts = sentenceCountsByPart(dir, info, pageNo, lang);
-      return {
-        pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs,
-        sentences: assignSentenceParts(timings.sentences, counts), images,
-      };
+    let timings: PageTimings | null = null;
+    if (existsSync(audioPath) && existsSync(timingsPath)) {
+      try {
+        const cached = await readJson<PageTimings>(timingsPath);
+        if (cached.fingerprint === audioFp) timings = cached;
+      } catch {
+        timings = null;
+      }
     }
-    if (!page?.fingerprint) {
-      state = await ensureTextPage(config, dir, info, state, pageNo, lang);
-      page = state.pages.find((item) => item.pageNo === pageNo)!;
+    if (!timings) {
+      await unlink(audioPath).catch(() => undefined);
+      await unlink(timingsPath).catch(() => undefined);
+      engine ??= new GptSovitsEngine(config);
+      const result = await synthesizeChapter({
+        chapterIdx: pageNo,
+        sentences: page.sentences,
+        config,
+        profile,
+        engine,
+        cacheDir: join(dir, "tts_cache"),
+        audioDir: join(dir, "audio"),
+        timingsDir: join(dir, "timings"),
+        fingerprint: audioFp,
+      });
+      timings = result.timings;
     }
     const counts = sentenceCountsByPart(dir, info, pageNo, lang);
-    if (!existsSync(audioPath) || !existsSync(timingsPath)) {
-      profile ??= buildVoiceProfile(config);
-      engine ??= new GptSovitsEngine(config);
-      await synthesizeChapter({
-        chapterIdx: pageNo, sentences: page.sentences, config, profile, engine,
-        cacheDir: join(dir, "tts_cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
-        fingerprint: audioFingerprint(page.fingerprint!, profile.hash, config),
-      });
-    }
-    const timings = await readJson<PageTimings>(timingsPath);
     return {
-      pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs,
-      sentences: assignSentenceParts(timings.sentences, counts), images,
+      pageNo,
+      audioUrl: audioUrlFor(pageNo, audioFp),
+      durationMs: timings.durationMs,
+      sentences: assignSentenceParts(timings.sentences, counts),
+      images,
     };
   }
 
