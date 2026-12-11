@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
+import { ANALYZE_VERSION, analyzeFingerprint, sha256File } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
@@ -90,6 +91,34 @@ export async function ocrPages(
     }
   }
   return { failed };
+}
+
+export async function ensurePagesInfo(config: M0Config, dir: string, lang: string): Promise<PdfInfo> {
+  const pagesPath = join(dir, "pages.json");
+  if (!existsSync(pagesPath)) throw new Error(`pages.json not found: ${pagesPath}`);
+  const sourcePath = join(dir, "source.pdf");
+  if (!existsSync(sourcePath)) throw new Error(`source.pdf not found: ${sourcePath}`);
+  const info = await readJson<PdfInfo>(pagesPath);
+  const sourceSha256 = sha256File(sourcePath);
+  const expected = analyzeFingerprint({
+    sourceSha256,
+    writingDirection: config.writingDirection,
+    spreadThreshold: config.spreadThreshold,
+    lang,
+  });
+  if (info.analysisFingerprint === expected && info.sourceSha256 === sourceSha256) return info;
+  const analyzed = await analyzePdf(sourcePath, config, lang);
+  analyzed.sourceSha256 = sourceSha256;
+  analyzed.analyzeVersion = ANALYZE_VERSION;
+  analyzed.analysisFingerprint = expected;
+  const drivePath = join(dir, "drive.json");
+  if (existsSync(drivePath)) {
+    const drive = await readJson<{ name: string }>(drivePath);
+    analyzed.title = drive.name.replace(/\.pdf$/i, "");
+  }
+  await writeFile(pagesPath, JSON.stringify(analyzed, null, 2));
+  console.log(`re-analyzed pages.json: direction=${analyzed.writingDirection} pages=${analyzed.pageCount}`);
+  return analyzed;
 }
 
 export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): TextPage {
@@ -266,13 +295,22 @@ async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise
     const drive = await readJson<{ name: string }>(drivePath);
     info.title = drive.name.replace(/\.pdf$/i, "");
   }
+  const sourceSha256 = sha256File(join(dir, "source.pdf"));
+  info.sourceSha256 = sourceSha256;
+  info.analyzeVersion = ANALYZE_VERSION;
+  info.analysisFingerprint = analyzeFingerprint({
+    sourceSha256,
+    writingDirection: config.writingDirection,
+    spreadThreshold: config.spreadThreshold,
+    lang,
+  });
   await writeFile(join(dir, "pages.json"), JSON.stringify(info, null, 2));
   console.log(`pages=${info.pageCount} spreads=${info.pages.filter((page) => page.isSpread).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
 }
 
-async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, force: boolean): Promise<void> {
+async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, force: boolean, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
-  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
+  const info = await ensurePagesInfo(config, dir, lang);
   const selected = pagesText ? parsePages(pagesText) : info.pages.map((page) => page.pageNo);
   const { failed } = await ocrPages(config, dir, info, selected, force);
   if (failed > 0) process.exitCode = 1;
@@ -281,7 +319,7 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
 async function cmdText(config: M0Config, slug: string, pageNo: number, lang: string): Promise<void> {
   if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
-  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
+  const info = await ensurePagesInfo(config, dir, lang);
   if (pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo} (total ${info.pageCount})`);
   const state = await loadTextState(dir, info);
   const page = await textPageFor(config, dir, info, pageNo, lang);
@@ -289,9 +327,10 @@ async function cmdText(config: M0Config, slug: string, pageNo: number, lang: str
   console.log(`title=${info.title} page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
 
-async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<void> {
+async function cmdTts(config: M0Config, slug: string, pageNo: number, lang: string): Promise<void> {
   if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
+  await ensurePagesInfo(config, dir, lang);
   const textPath = join(dir, "text.json");
   if (!existsSync(textPath)) throw new Error(`text.json not found; run text --page ${pageNo} first`);
   const payload = await readJson<{ pages?: Array<Record<string, unknown>> }>(textPath);
@@ -310,7 +349,7 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<v
 
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
-  const info = await readJson<PdfInfo>(join(dir, "pages.json"));
+  const info = await ensurePagesInfo(config, dir, lang);
   let state = await loadTextState(dir, info);
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
@@ -394,9 +433,9 @@ async function main(): Promise<void> {
     case "list": await cmdList(config, values.query); return;
     case "fetch": await cmdFetch(config, values.path ?? "", slug); return;
     case "analyze": await cmdAnalyze(config, slug, values.lang); return;
-    case "ocr": await cmdOcr(config, slug, values.pages, values.force); return;
+    case "ocr": await cmdOcr(config, slug, values.pages, values.force, values.lang); return;
     case "text": await cmdText(config, slug, Number(values.page), values.lang); return;
-    case "tts": await cmdTts(config, slug, Number(values.page)); return;
+    case "tts": await cmdTts(config, slug, Number(values.page), values.lang); return;
     case "serve": await cmdServe(config, slug, Number(values.port), values.lang); return;
     default: throw new Error(`unknown command: ${command ?? "(none)"}`);
   }

@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -297,5 +297,33 @@ describe("assignSentenceParts", () => {
 
   it("omits parts when counts are null", () => {
     expect(assignSentenceParts(sentences, null).every((sentence) => sentence.part === undefined)).toBe(true);
+  });
+});
+
+describe("ensurePagesInfo", () => {
+  it("saves analysis fingerprints and re-analyzes when settings change", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-pages-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const infoPath = join(dir, "pages.json");
+    writeFileSync(infoPath, JSON.stringify(await analyzePdf(path, config)));
+
+    const first = await ensurePagesInfo(config, dir, "ja");
+    expect(first.sourceSha256).toHaveLength(64);
+    expect(first.analyzeVersion).toBe(1);
+    expect(first.analysisFingerprint).toHaveLength(64);
+    const saved = JSON.parse(readFileSync(infoPath, "utf8")) as { analysisFingerprint?: string };
+    expect(saved.analysisFingerprint).toBe(first.analysisFingerprint);
+
+    const before = statSync(infoPath).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await ensurePagesInfo(config, dir, "ja");
+    expect(second.analysisFingerprint).toBe(first.analysisFingerprint);
+    expect(statSync(infoPath).mtimeMs).toBe(before);
+
+    const changed = await ensurePagesInfo(loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "horizontal" }), dir, "ja");
+    expect(changed.analysisFingerprint).not.toBe(first.analysisFingerprint);
+    expect(changed.writingDirection).toBe("horizontal");
   });
 });

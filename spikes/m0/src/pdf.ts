@@ -18,6 +18,9 @@ export interface PdfInfo {
   toc: Array<{ level: number; title: string; page: number }>;
   writingDirection: WritingDirection;
   pages: PdfPageInfo[];
+  sourceSha256?: string;
+  analyzeVersion?: number;
+  analysisFingerprint?: string;
 }
 
 export interface RenderedImage { path: string; width: number; height: number }
