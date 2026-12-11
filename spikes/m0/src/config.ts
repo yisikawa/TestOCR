@@ -7,18 +7,11 @@ export interface M0Config {
   dataDir: string;
   gdriveRemote: string;
   gdriveRoot: string;
-  docaiProject: string;
-  docaiLocation: string;
-  docaiProcessorId: string;
-  googleCredentials: string | undefined;
   ocrDpi: number;
   ocrJpegQuality: number;
   spreadThreshold: number;
-  textLayerMinChars: number;
   writingDirection: WritingDirectionSetting;
   ollamaEndpoint: string;
-  ollamaModel: string;
-  ollamaTimeoutMs: number;
   ocrModel: string;
   ocrNumCtx: number;
   ocrTimeoutMs: number;
@@ -53,18 +46,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     dataDir: env.M0_DATA_DIR ?? "data/m0",
     gdriveRemote: env.M0_GDRIVE_REMOTE ?? "gdrive:",
     gdriveRoot: env.M0_GDRIVE_ROOT ?? "Books",
-    docaiProject: env.M0_DOCAI_PROJECT ?? "",
-    docaiLocation: env.M0_DOCAI_LOCATION ?? "us",
-    docaiProcessorId: env.M0_DOCAI_PROCESSOR_ID ?? "",
-    googleCredentials: env.GOOGLE_APPLICATION_CREDENTIALS,
     ocrDpi: numberEnv(env.M0_OCR_DPI, 300),
     ocrJpegQuality: numberEnv(env.M0_OCR_JPEG_QUALITY, 90),
     spreadThreshold: numberEnv(env.M0_SPREAD_THRESHOLD, 1.15),
-    textLayerMinChars: numberEnv(env.M0_TEXT_LAYER_MIN_CHARS, 40),
     writingDirection: writingDirectionEnv(env.M0_WRITING_DIRECTION),
     ollamaEndpoint: env.M0_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434",
-    ollamaModel: env.M0_OLLAMA_MODEL ?? "qwen2.5:14b",
-    ollamaTimeoutMs: numberEnv(env.M0_OLLAMA_TIMEOUT_MS, 300_000),
     ocrModel: env.M0_OCR_MODEL ?? "glm-ocr",
     ocrNumCtx: numberEnv(env.M0_OCR_NUM_CTX, 16384),
     ocrTimeoutMs: numberEnv(env.M0_OCR_TIMEOUT_MS, 300_000),

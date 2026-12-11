@@ -3,18 +3,26 @@ import { loadConfig } from "../src/config.js";
 import { runDoctor } from "../src/doctor.js";
 
 describe("runDoctor", () => {
-  it("reports tools and GPT-SoVITS availability", async () => {
-    const config = loadConfig({ M0_DOCAI_PROJECT: "p", M0_DOCAI_LOCATION: "us", M0_DOCAI_PROCESSOR_ID: "x" });
+  it("reports tools and the OCR model", async () => {
+    const config = loadConfig({ M0_OCR_MODEL: "glm-ocr" });
     const checks = await runDoctor(
       config,
       async (cmd) => {
         if (cmd === "rclone") return { stdout: "rclone v1.73.1", stderr: "" };
         throw new Error(`${cmd} not found`);
       },
-      async () => ({ ok: false, status: 503 }) as Response
+      async (input) => {
+        if (String(input).endsWith("/api/tags")) {
+          return { ok: true, status: 200, json: async () => ({ models: [{ name: "glm-ocr:latest" }, { name: "qwen2.5:14b" }] }) } as Response;
+        }
+        return { ok: false, status: 503 } as Response;
+      },
     );
     expect(checks.find((check) => check.name === "rclone")?.ok).toBe(true);
     expect(checks.find((check) => check.name === "ffmpeg")?.ok).toBe(false);
+    expect(checks.find((check) => check.name === "ollama")?.ok).toBe(true);
+    expect(checks.find((check) => check.name === "ocr-model")?.ok).toBe(true);
+    expect(checks.find((check) => check.name === "ocr-model")?.detail).toContain("glm-ocr");
     expect(checks.find((check) => check.name === "gpt-sovits")?.ok).toBe(false);
   });
 });

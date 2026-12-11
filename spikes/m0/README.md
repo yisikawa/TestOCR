@@ -1,6 +1,6 @@
 # M0 スパイク（GPT-SoVITS + TypeScript）
 
-横書き日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → Document AI OCR → ローカル Ollama によるテキスト整形 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
+日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → ローカル Ollama（glm-ocr）による OCR → 文分割 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
 
 ## 前提
 
@@ -8,8 +8,7 @@
 - rclone（PATH に無い場合はフルパス指定）
 - ffmpeg / ffprobe
 - GPT-SoVITS v2 の API サーバー（既定 `http://127.0.0.1:9880`）
-- Ollama（既定 `http://127.0.0.1:11434`、モデル `qwen2.5:14b`。7B は日本語を簡体字に変えることがあるため使いません）
-- Google Cloud Document AI のプロジェクト・ロケーション・プロセッサ ID
+- Ollama（既定 `http://127.0.0.1:11434`、OCR モデル `glm-ocr`）
 - Caddy 2.x（HTTPS 配信。実測 `v2.11.9`）
 - mkcert の開発 CA を信頼済みの iPhone（証明書プロファイルの追加インストールは不要）
 
@@ -19,10 +18,11 @@
 cd spikes/m0
 npm install
 Copy-Item .env.example .env
-# .env を編集し、GOOGLE_APPLICATION_CREDENTIALS のサービスアカウント JSON を置く
+ollama pull glm-ocr
+# .env を編集する（必要ならパスを環境に合わせる）
 ```
 
-`data/`、`.env`、資格情報 JSON、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` から実行する前提の相対パス（`../../data/m0`、`../../data/voices/ref_ja.wav`）を指定しています。
+`data/`、`.env`、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` から実行する前提の相対パス（`../../data/m0`、`../../data/voices/ref_ja.wav`）を指定しています。
 
 ### 参照音声の配置
 
@@ -34,20 +34,19 @@ New-Item -ItemType Directory -Force data/voices | Out-Null
 Copy-Item "D:/LLMProjects/smart_speaker_ts/assets/voices/ref_ja.wav" "data/voices/ref_ja.wav"
 ```
 
-`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
+`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私の声でアシスタントです。今日も元気に頑張りましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
 
 ## M0 ワークフロー
 
-以下のコマンドはすべて `spikes/m0` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 3 つのパスを確認してください。
+以下のコマンドはすべて `spikes/m0` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 2 つのパスを確認してください。
 
 - `M0_DATA_DIR=../../data/m0` — 中間成果物の保存先
 - `M0_GPT_SOVITS_REFERENCE_WAV=../../data/voices/ref_ja.wav` — 参照音声
-- `GOOGLE_APPLICATION_CREDENTIALS=../../data/m0/sa.json` — Document AI のサービスアカウント JSON
 
 ```powershell
 cd spikes/m0
 Copy-Item .env.example .env
-# .env を編集する（上記 3 つのパスと Document AI のプロジェクト/プロセッサ ID）
+# .env を編集する（上記 2 つのパス）
 
 npx tsx src/cli.ts doctor
 npx tsx src/cli.ts list --query "本のタイトル"
@@ -59,46 +58,44 @@ npx tsx src/cli.ts tts --slug m0-book --page 9
 npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
 
-> `text` / `tts` は指定した 1 ページだけを処理する手動コマンドです。`serve` はプレイヤーから要求されたページをその場で整形・音声化するため、通常は `serve` だけでも再生できます。全ページを一括処理するコマンドはありません。
+> `text` / `tts` は指定した 1 ページだけを処理する手動コマンドです。`serve` はプレイヤーから要求されたページをその場で OCR・音声化するため、通常は `serve` だけでも再生できます。全ページを一括処理するコマンドはありません。
 
 > ポート 8000 は別プロセスが使用中のため、M0 では `8001` を使います（Caddy の `reverse_proxy` も `127.0.0.1:8001` を指します）。
 
-### テキスト整形（ローカル Ollama）
+### OCR と文分割（ローカル Ollama）
 
-`text --page <pageNo>` は、指定した 1 ページの生テキストだけをローカルの Ollama（`/api/generate`）に送り、読みやすい文章へ整形します。全ページを一括処理するパスはありません。テキストが外部サービスへ送信されることはありません。設定は次の環境変数です。
+`ocr --pages <pages>` は、PDF のページを画像化し、ローカルの Ollama（`/api/generate`）へ送って `src/ocr.ts` の `GlmOcrEngine` で OCR します。ページ画像と OCR 結果が外部サービスへ送信されることはありません。見開きページ（`pages.json` の `isSpread`）は組方向に合わせて左右 2 枚に分割して OCR し、`ocr/p<page>_0.json.gz`（先に読む側）と `p<page>_1.json.gz`（後に読む側）に保存します。OCR 結果には使用したエンジン名（`glm-ocr`）も記録され、別エンジンのキャッシュは再生成されます。
+
+`text --page <pageNo>` は OCR 結果を読み、`src/text.ts` で段落・文に分割して `text.json` に保存します。日本語は句点や括弧の対応を考慮して文に分割し、英語は略語を考慮して分割します。長すぎる文は TTS 用に分割されます。全ページを一括処理するパスはありません。設定は次の環境変数です。
 
 - `M0_OLLAMA_ENDPOINT` — Ollama のエンドポイント（既定 `http://127.0.0.1:11434`）
-- `M0_OLLAMA_MODEL` — 使用するモデル（既定 `qwen2.5:14b`）
-- `M0_OLLAMA_TIMEOUT_MS` — 1 ページあたりのタイムアウト（既定 `300000`）
+- `M0_OCR_MODEL` — OCR モデル（既定 `glm-ocr`）
+- `M0_OCR_NUM_CTX` — コンテキスト長（既定 `16384`）
+- `M0_OCR_TIMEOUT_MS` — 1 リクエストあたりのタイムアウト（既定 `300000`）
+- `M0_WRITING_DIRECTION` — `auto` | `vertical` | `horizontal`（既定 `auto`）。見開きの分割順を決める組方向です。
 
 ```powershell
-ollama list   # qwen2.5:14b があることを確認
+ollama pull glm-ocr
+ollama list   # glm-ocr があることを確認
 ```
 
-> 7B モデルは日本語の漢字を簡体字（例: `大规模`）に変えたり、カタカナをローマ字（例: `tema`）に変えたりすることがあります。プロンプトで言語保持を明示しても 7B では抑えきれないため、既定を 14B にしています。
-
-`text.json` はページ単位のキャッシュで、`{ title, totalPages, pages: [{ pageNo, text, sentences }] }` を持ちます。整形済みのページだけが追加・更新され、`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
+`text.json` はページ単位のキャッシュで、`{ title, totalPages, pages: [{ pageNo, text, sentences }] }` を持ちます。処理済みのページだけが追加・更新され、`title` は PDF のファイル名（拡張子なし）、`totalPages` は PDF の総ページ数です。
 
 ## 音声とプレイヤー（オンデマンド）
 
 `tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
 - `GET /api/book` — 本の `title` と `totalPages`
-- `POST /api/pages/<pageNo>/prepare` — そのページを必要なら Ollama で整形し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences }` を返す
-- `GET /api/settings` — 現在の設定 `{ ollamaModel }`
-- `POST /api/settings` — `{ ollamaModel }` を保存する（プレイヤーの設定メニューを閉じたときに呼ばれる）
-- `GET /api/models` — Ollama にインストール済みのモデル一覧 `{ models }`（埋め込み専用モデルは除外）
+- `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences }` を返す
 
-プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページを開くと `準備中…` の後にそのページの整形・音声化が行われて再生されます。整形結果は `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
-
-右上の **☰（設定）** を開くと Ollama のモデルを選択できます。選択はメニューを閉じたときに `POST /api/settings` で保存され、book ディレクトリの `settings.json` に残ります。切り替えは**次に準備するページ**から反映され、すでに整形済みのページは再生成されません。モデル一覧が取得できない場合（Ollama 停止中など）は、現在のモデルだけが表示されます。
+プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
 
 ## コマンド
 
 ```powershell
 npm test        # Vitest
 npm run build   # 型検査（tsc --noEmit）
-npx tsx src/cli.ts doctor   # 外部ツール・資格情報・GPT-SoVITS の疎通確認
+npx tsx src/cli.ts doctor   # 外部ツール・Ollama（glm-ocr）・GPT-SoVITS の疎通確認
 ```
 
 ## HTTPS 配信（Caddy + mkcert）
@@ -151,9 +148,10 @@ PC または iPhone の Safari で `https://192.168.111.11:3001/health` を開�
 src/config.ts   # 環境変数の読み込み（M0Config）
 src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
 src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
-src/pdf.ts      # MuPDF.js による PDF 解析（テキスト層・画像被覆・見開き・TOC）と JPEG 描画
-src/llm.ts      # ローカル Ollama によるページ整形（テキストは外部送信しない）
-src/doctor.ts   # rclone / ffmpeg / ffprobe / 資格情報 / Document AI / GPT-SoVITS の確認
+src/pdf.ts      # MuPDF.js による PDF 解析（組方向・見開き・TOC）と JPEG 描画
+src/ocr.ts      # ローカル Ollama の glm-ocr によるページ OCR と結果の gzip キャッシュ
+src/text.ts     # OCR テキストの文分割（日本語/英語）と text.json の状態管理
+src/doctor.ts   # rclone / ffmpeg / ffprobe / Ollama（ocr-model）/ GPT-SoVITS の確認
 src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
 tests/          # Vitest
 ```
@@ -177,8 +175,8 @@ rclone lsd gdrive:Books
 ## MuPDF.js API メモ（mupdf 1.28.6 実測）
 
 - `Document.openDocument(buffer, "application/pdf")` は `Document` を返し、`loadPage(index)` は `Page | PDFPage`。`setPageBox` は `PDFPage` にのみあるため、PDF では `PDFPage` として扱う。
-- `Page.toStructuredText("preserve-images")` の `asJSON()` は `{ blocks: [{ type: "text" | "image", bbox: { x, y, w, h }, lines: [{ text }] }] }` を返す。画像被覆率は image ブロックの bbox 面積から算出する。
-- `PDFPage.setPageBox("CropBox", [x0, y0, x1, y1])` の変更は、既定で CropBox を使う `toPixmap` に反映される。見開き半分は CropBox を左右に変更して描画し、最後に元の bounds へ戻す。
+- `Page.toStructuredText("preserve-images")` の `asJSON()` は `{ blocks: [{ type: "text" | "image", bbox: { x, y, w, h }, lines: [{ text, wmode }] }] }` を返す。`wmode === 1` の行を縦書き、それ以外を横書きとして文字数を数え、組方向を判定する。
+- `PDFPage.setPageBox("CropBox", [x0, y0, x1, y1])` の変更は、既定で CropBox を使う `toPixmap` に反映される。ただし rect は現在のページ座標系で解釈されるため、同じページに 2 回目以降に設定すると直前の CropBox を基準にした座標になる。見開き半分はページを開き直してから CropBox を設定して描画する。
 - `Pixmap.asJPEG(quality)` は `Uint8Array` を返す。描画は `toPixmap(Matrix.scale(dpi / 72, dpi / 72), ColorSpace.DeviceRGB, false)`。
 - `Document.loadOutline()` の要素は `{ title?, uri?, open, down?, page? }` で、`level` フィールドは無い。階層は `down` にネストされるため、文書順に再帰的に平坦化して `level`（1 始まり）を付与する。
 - `loadOutline()` の `page` は 0 始まり（実測: 3 ページ目を指す Dest が `page: 2`、`uri` は `#page=3`）。`PdfInfo.toc` では +1 して 1 始まりに変換する。

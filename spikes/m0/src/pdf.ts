@@ -8,11 +8,6 @@ export interface PdfPageInfo {
   pageNo: number;
   width: number;
   height: number;
-  text: string;
-  charCount: number;
-  replacementRatio: number;
-  imageCoverage: number;
-  needsOcr: boolean;
   isSpread: boolean;
 }
 
@@ -27,23 +22,10 @@ export interface PdfInfo {
 
 export interface RenderedImage { path: string; width: number; height: number }
 
-interface BlockJson {
-  type?: string;
-  bbox?: { x: number; y: number; w: number; h: number };
-  lines?: Array<{ text?: string }>;
-}
-
 interface OutlineEntry {
   title?: string;
   page?: number;
   down?: OutlineEntry[];
-}
-
-function textStats(text: string): { charCount: number; replacementRatio: number } {
-  const chars = [...text].filter((char) => !/\s/.test(char));
-  if (chars.length === 0) return { charCount: 0, replacementRatio: 0 };
-  const bad = chars.filter((char) => char === "�" || (char.codePointAt(0) ?? 0) < 32).length;
-  return { charCount: chars.length, replacementRatio: bad / chars.length };
 }
 
 export function decideWritingDirection(
@@ -71,22 +53,6 @@ function countWritingModes(page: mupdf.Page): { verticalChars: number; horizonta
       }
     }
     return { verticalChars, horizontalChars };
-  } finally {
-    stext.destroy();
-  }
-}
-
-function pageJson(page: mupdf.Page): { text: string; imageCoverage: number; width: number; height: number } {
-  const bounds = page.getBounds();
-  const width = bounds[2] - bounds[0];
-  const height = bounds[3] - bounds[1];
-  const stext = page.toStructuredText("preserve-images");
-  try {
-    const json = JSON.parse(stext.asJSON()) as { blocks?: BlockJson[] };
-    const blocks = json.blocks ?? [];
-    const text = blocks.filter((block) => block.type !== "image").flatMap((block) => block.lines ?? []).map((line) => line.text ?? "").join("\n");
-    const imageArea = blocks.filter((block) => block.type === "image" && block.bbox).reduce((sum, block) => sum + block.bbox!.w * block.bbox!.h, 0);
-    return { text, imageCoverage: width * height > 0 ? Math.min(1, imageArea / (width * height)) : 0, width, height };
   } finally {
     stext.destroy();
   }
@@ -158,13 +124,15 @@ export async function analyzePdf(path: string, config?: M0Config, fallbackLangua
     }
     const pages: PdfPageInfo[] = [];
     for (let index = 0; index < pageCount; index += 1) {
-      const info = await withPdfPage(doc, index, (page) => pageJson(page));
-      const stats = textStats(info.text);
-      const needsOcr = stats.charCount < (config?.textLayerMinChars ?? 40) || stats.replacementRatio > 0.05 || (info.imageCoverage >= 0.5 && stats.charCount < 20);
+      const bounds = await withPdfPage(doc, index, (page) => {
+        const box = page.getBounds();
+        return { width: box[2] - box[0], height: box[3] - box[1] };
+      });
       pages.push({
-        pageNo: index + 1, width: info.width, height: info.height, text: info.text,
-        charCount: stats.charCount, replacementRatio: stats.replacementRatio, imageCoverage: info.imageCoverage,
-        needsOcr, isSpread: info.height > 0 && info.width / info.height > (config?.spreadThreshold ?? 1.15),
+        pageNo: index + 1,
+        width: bounds.width,
+        height: bounds.height,
+        isSpread: bounds.height > 0 && bounds.width / bounds.height > (config?.spreadThreshold ?? 1.15),
       });
     }
     const outline = (doc.loadOutline() ?? []) as OutlineEntry[];
@@ -189,27 +157,25 @@ export async function renderPageJpeg(pdfPath: string, pageNo: number, outPath: s
 }
 
 export async function renderSpreadHalves(pdfPath: string, pageNo: number, outDir: string, dpi: number, order: "right-to-left" | "left-to-right", quality = 90): Promise<RenderedImage[]> {
-  const doc = openPdf(pdfPath);
-  try {
-    return await withPdfPage(doc, pageNo - 1, async (page) => {
-      const bounds = page.getBounds();
-      try {
+  const sides = order === "right-to-left" ? (["right", "left"] as const) : (["left", "right"] as const);
+  const result: RenderedImage[] = [];
+  for (const name of sides) {
+    // setPageBox() interprets rects in the page's current coordinate space, so a
+    // second call on the same page would crop relative to the first crop. Open a
+    // fresh document per half so each call starts from the original page bounds.
+    const doc = openPdf(pdfPath);
+    try {
+      const image = await withPdfPage(doc, pageNo - 1, async (page) => {
+        const bounds = page.getBounds();
         const mid = (bounds[0] + bounds[2]) / 2;
-        const left: mupdf.Rect = [bounds[0], bounds[1], mid, bounds[3]];
-        const right: mupdf.Rect = [mid, bounds[1], bounds[2], bounds[3]];
-        const halves: Array<[string, mupdf.Rect]> = order === "right-to-left" ? [["right", right], ["left", left]] : [["left", left], ["right", right]];
-        const result: RenderedImage[] = [];
-        for (const [name, box] of halves) {
-          page.setPageBox("CropBox", box);
-          const out = `${outDir}/p${String(pageNo).padStart(4, "0")}_${name}.jpg`;
-          result.push(await writePixmapJpeg(page, out, dpi, quality));
-        }
-        return result;
-      } finally {
-        page.setPageBox("CropBox", bounds);
-      }
-    });
-  } finally {
-    doc.destroy();
+        const box: mupdf.Rect = name === "right" ? [mid, bounds[1], bounds[2], bounds[3]] : [bounds[0], bounds[1], mid, bounds[3]];
+        page.setPageBox("CropBox", box);
+        return writePixmapJpeg(page, `${outDir}/p${String(pageNo).padStart(4, "0")}_${name}.jpg`, dpi, quality);
+      });
+      result.push(image);
+    } finally {
+      doc.destroy();
+    }
   }
+  return result;
 }

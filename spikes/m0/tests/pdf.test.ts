@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
@@ -10,7 +10,7 @@ async function makeTextPdf(path: string, size: [number, number] = [595, 842]) {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage(size);
   const text = "This is a text layer page with enough characters for detection. ".repeat(4);
-  page.drawText(text, { x: 72, y: 760, size: 9, maxWidth: size[0] - 144, lineHeight: 12 });
+  page.drawText(text, { x: 72, y: size[1] - 82, size: 9, maxWidth: size[0] - 144, lineHeight: 12 });
   writeFileSync(path, await pdf.save());
 }
 
@@ -24,25 +24,6 @@ async function makeImagePdf(path: string) {
 }
 
 describe("pdf", () => {
-  it("detects a text layer", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
-    const path = join(dir, "text.pdf");
-    await makeTextPdf(path);
-    const page = (await analyzePdf(path)).pages[0];
-    expect(page?.charCount).toBeGreaterThanOrEqual(40);
-    expect(page?.needsOcr).toBe(false);
-  });
-
-  it("detects an image-only page", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
-    const path = join(dir, "image.pdf");
-    await makeImagePdf(path);
-    const page = (await analyzePdf(path)).pages[0];
-    expect(page?.charCount).toBe(0);
-    expect(page?.imageCoverage).toBeGreaterThan(0.5);
-    expect(page?.needsOcr).toBe(true);
-  });
-
   it("detects a spread and renders halves", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
     const path = join(dir, "spread.pdf");
@@ -54,6 +35,7 @@ describe("pdf", () => {
     const halves = await renderSpreadHalves(path, 1, dir, 150, "right-to-left");
     expect(halves).toHaveLength(2);
     expect(halves[0]?.path).toContain("right");
+    expect(readFileSync(halves[0]!.path).equals(readFileSync(halves[1]!.path))).toBe(false);
   });
 
   it("detects horizontal writing from a horizontal text layer", async () => {

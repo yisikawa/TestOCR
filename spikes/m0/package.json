@@ -2,7 +2,9 @@
   "name": "m0-spike-ts",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "tsx src/cli.ts",
     "build": "tsc --noEmit",
@@ -12,7 +14,6 @@
   "dependencies": {
     "@fastify/static": "^8.0.0",
     "@fastify/swagger": "^9.0.0",
-    "@google-cloud/documentai": "^10.0.0",
     "@sinclair/typebox": "^0.34.0",
     "better-sqlite3": "^12.0.0",
     "dotenv": "^16.4.0",

@@ -59,15 +59,15 @@ describe("ensurePageOcr", () => {
 describe("buildTextPageFromOcr", () => {
   it("joins parts in reading order and splits sentences", () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-cli-text-"));
-    saveOcrResult({ text: "右ページ一文。右ページ二文。", blocks: [], detectedLanguages: [], engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_0.json.gz"));
-    saveOcrResult({ text: "左ページ一文。", blocks: [], detectedLanguages: [], engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_1.json.gz"));
+    saveOcrResult({ text: "右ページ一文。右ページ二文。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_0.json.gz"));
+    saveOcrResult({ text: "左ページ一文。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_1.json.gz"));
     const info: PdfInfo = {
       path: join(dir, "source.pdf"),
       title: "t",
       pageCount: 1,
       writingDirection: "vertical",
       toc: [],
-      pages: [{ pageNo: 1, width: 100, height: 100, text: "", charCount: 0, replacementRatio: 0, imageCoverage: 0, needsOcr: false, isSpread: true }],
+      pages: [{ pageNo: 1, width: 100, height: 100, isSpread: true }],
     };
     const page = buildTextPageFromOcr(dir, info, 1, "ja");
     expect(page.text).toBe("右ページ一文。右ページ二文。\n\n左ページ一文。");

@@ -67,7 +67,7 @@ export async function ensurePageOcr(
     : [await renderPageJpeg(join(dir, "source.pdf"), pageNo, join(dir, "tmp", `p${pad(pageNo)}.jpg`), config.ocrDpi, config.ocrJpegQuality)];
   for (const part of missing) {
     const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
-    const result = await engine.recognize(images[part]!.path, `p${pageNo}_${part}`);
+    const result = await engine.recognize(images[part]!.path);
     saveOcrResult({ ...result, imageWidth: images[part]!.width, imageHeight: images[part]!.height }, out);
     console.log(`ocr p${pageNo} part=${part} chars=${result.text.length}`);
   }
@@ -150,7 +150,7 @@ async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise
     info.title = drive.name.replace(/\.pdf$/i, "");
   }
   await writeFile(join(dir, "pages.json"), JSON.stringify(info, null, 2));
-  console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
+  console.log(`pages=${info.pageCount} spreads=${info.pages.filter((page) => page.isSpread).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
 }
 
 async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, force: boolean): Promise<void> {

@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import type { M0Config } from "./config.js";
 
@@ -37,16 +36,21 @@ export async function runDoctor(
       checks.push({ name: tool.name, ok: false, detail: error instanceof Error ? error.message : String(error) });
     }
   }
-  checks.push({
-    name: "credentials",
-    ok: Boolean(config.googleCredentials && existsSync(config.googleCredentials)),
-    detail: config.googleCredentials ?? "GOOGLE_APPLICATION_CREDENTIALS is not set",
-  });
-  checks.push({
-    name: "documentai",
-    ok: Boolean(config.docaiProject && config.docaiLocation && config.docaiProcessorId),
-    detail: `${config.docaiProject || "-"}/${config.docaiLocation || "-"}/${config.docaiProcessorId || "-"}`,
-  });
+  try {
+    const response = await fetchImpl(`${config.ollamaEndpoint.replace(/\/+$/, "")}/api/tags`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = (await response.json()) as { models?: Array<{ name?: string }> };
+    const names = (payload.models ?? [])
+      .map((model) => model.name)
+      .filter((name): name is string => typeof name === "string");
+    checks.push({ name: "ollama", ok: true, detail: `${names.length} model(s)` });
+    const hasModel = names.some((name) => name === config.ocrModel || name.startsWith(`${config.ocrModel}:`));
+    checks.push({ name: "ocr-model", ok: hasModel, detail: hasModel ? config.ocrModel : `${config.ocrModel} not found` });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    checks.push({ name: "ollama", ok: false, detail });
+    checks.push({ name: "ocr-model", ok: false, detail: config.ocrModel });
+  }
   try {
     const response = await fetchImpl(`${config.gptSovitsEndpoint.replace(/\/+$/, "")}/docs`);
     checks.push({ name: "gpt-sovits", ok: response.ok, detail: `HTTP ${response.status}` });

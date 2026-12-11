@@ -1,15 +1,3 @@
-import type { OcrBlock } from "./ocr.js";
-
-export interface PageContent {
-  pageNo: number;
-  part: number;
-  text: string;
-  blocks: OcrBlock[];
-  width: number;
-  height: number;
-  fromOcr: boolean;
-}
-
 export interface Sentence {
   text: string;
   ttsText: string;
