@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import * as mupdf from "mupdf";
-import type { M0Config } from "./config.js";
+import type { M0Config, WritingDirection } from "./config.js";
 
 export interface PdfPageInfo {
   pageNo: number;
@@ -21,6 +21,7 @@ export interface PdfInfo {
   title: string;
   pageCount: number;
   toc: Array<{ level: number; title: string; page: number }>;
+  writingDirection: WritingDirection;
   pages: PdfPageInfo[];
 }
 
@@ -43,6 +44,36 @@ function textStats(text: string): { charCount: number; replacementRatio: number 
   if (chars.length === 0) return { charCount: 0, replacementRatio: 0 };
   const bad = chars.filter((char) => char === "�" || (char.codePointAt(0) ?? 0) < 32).length;
   return { charCount: chars.length, replacementRatio: bad / chars.length };
+}
+
+export function decideWritingDirection(
+  verticalChars: number,
+  horizontalChars: number,
+  fallback: WritingDirection,
+): WritingDirection {
+  if (verticalChars + horizontalChars < 100) return fallback;
+  return verticalChars > horizontalChars ? "vertical" : "horizontal";
+}
+
+function countWritingModes(page: mupdf.Page): { verticalChars: number; horizontalChars: number } {
+  const stext = page.toStructuredText("preserve-images");
+  try {
+    const json = JSON.parse(stext.asJSON()) as {
+      blocks?: Array<{ lines?: Array<{ wmode?: number; text?: string }> }>;
+    };
+    let verticalChars = 0;
+    let horizontalChars = 0;
+    for (const block of json.blocks ?? []) {
+      for (const line of block.lines ?? []) {
+        const chars = [...(line.text ?? "")].filter((char) => !/\s/.test(char)).length;
+        if (line.wmode === 1) verticalChars += chars;
+        else horizontalChars += chars;
+      }
+    }
+    return { verticalChars, horizontalChars };
+  } finally {
+    stext.destroy();
+  }
 }
 
 function pageJson(page: mupdf.Page): { text: string; imageCoverage: number; width: number; height: number } {
@@ -101,10 +132,30 @@ async function writePixmapJpeg(page: mupdf.PDFPage, outPath: string, dpi: number
   }
 }
 
-export async function analyzePdf(path: string, config?: M0Config): Promise<PdfInfo> {
+export async function analyzePdf(path: string, config?: M0Config, fallbackLanguage = "ja"): Promise<PdfInfo> {
   const doc = openPdf(path);
   try {
     const pageCount = doc.countPages();
+    let writingDirection: WritingDirection;
+    if (config?.writingDirection === "vertical" || config?.writingDirection === "horizontal") {
+      writingDirection = config.writingDirection;
+    } else {
+      let verticalChars = 0;
+      let horizontalChars = 0;
+      let sampled = 0;
+      for (let index = 0; index < pageCount && sampled < 10; index += 1) {
+        const counts = await withPdfPage(doc, index, (page) => countWritingModes(page));
+        if (counts.verticalChars + counts.horizontalChars === 0) continue;
+        verticalChars += counts.verticalChars;
+        horizontalChars += counts.horizontalChars;
+        sampled += 1;
+      }
+      writingDirection = decideWritingDirection(
+        verticalChars,
+        horizontalChars,
+        fallbackLanguage === "ja" ? "vertical" : "horizontal",
+      );
+    }
     const pages: PdfPageInfo[] = [];
     for (let index = 0; index < pageCount; index += 1) {
       const info = await withPdfPage(doc, index, (page) => pageJson(page));
@@ -120,6 +171,7 @@ export async function analyzePdf(path: string, config?: M0Config): Promise<PdfIn
     return {
       path, title: basename(path, ".pdf"), pageCount,
       toc: flattenOutline(outline),
+      writingDirection,
       pages,
     };
   } finally {

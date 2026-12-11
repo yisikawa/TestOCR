@@ -1,5 +1,8 @@
 import { join } from "node:path";
 
+export type WritingDirection = "vertical" | "horizontal";
+export type WritingDirectionSetting = WritingDirection | "auto";
+
 export interface M0Config {
   dataDir: string;
   gdriveRemote: string;
@@ -12,6 +15,7 @@ export interface M0Config {
   ocrJpegQuality: number;
   spreadThreshold: number;
   textLayerMinChars: number;
+  writingDirection: WritingDirectionSetting;
   ollamaEndpoint: string;
   ollamaModel: string;
   ollamaTimeoutMs: number;
@@ -35,6 +39,12 @@ function numberEnv(value: string | undefined, fallback: number): number {
   return parsed;
 }
 
+function writingDirectionEnv(value: string | undefined): WritingDirectionSetting {
+  if (value === undefined || value.trim() === "" || value === "auto") return "auto";
+  if (value === "vertical" || value === "horizontal") return value;
+  throw new Error(`invalid writing direction: ${value}`);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
   return {
     dataDir: env.M0_DATA_DIR ?? "data/m0",
@@ -48,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     ocrJpegQuality: numberEnv(env.M0_OCR_JPEG_QUALITY, 90),
     spreadThreshold: numberEnv(env.M0_SPREAD_THRESHOLD, 1.15),
     textLayerMinChars: numberEnv(env.M0_TEXT_LAYER_MIN_CHARS, 40),
+    writingDirection: writingDirectionEnv(env.M0_WRITING_DIRECTION),
     ollamaEndpoint: env.M0_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434",
     ollamaModel: env.M0_OLLAMA_MODEL ?? "qwen2.5:14b",
     ollamaTimeoutMs: numberEnv(env.M0_OLLAMA_TIMEOUT_MS, 300_000),

@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { analyzePdf, renderPageJpeg, renderSpreadHalves } from "../src/pdf.js";
+import { loadConfig } from "../src/config.js";
+import { analyzePdf, decideWritingDirection, renderPageJpeg, renderSpreadHalves } from "../src/pdf.js";
 
 async function makeTextPdf(path: string, size: [number, number] = [595, 842]) {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage(size);
-  page.drawText("This is a text layer page with enough characters for detection.", { x: 72, y: 700, size: 14 });
+  const text = "This is a text layer page with enough characters for detection. ".repeat(4);
+  page.drawText(text, { x: 72, y: 760, size: 9, maxWidth: size[0] - 144, lineHeight: 12 });
   writeFileSync(path, await pdf.save());
 }
 
@@ -52,5 +54,36 @@ describe("pdf", () => {
     const halves = await renderSpreadHalves(path, 1, dir, 150, "right-to-left");
     expect(halves).toHaveLength(2);
     expect(halves[0]?.path).toContain("right");
+  });
+
+  it("detects horizontal writing from a horizontal text layer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
+    const path = join(dir, "horizontal.pdf");
+    await makeTextPdf(path);
+    const info = await analyzePdf(path);
+    expect(info.writingDirection).toBe("horizontal");
+  });
+
+  it("falls back to the language default when there is no text layer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
+    const path = join(dir, "image.pdf");
+    await makeImagePdf(path);
+    expect((await analyzePdf(path, undefined, "ja")).writingDirection).toBe("vertical");
+    expect((await analyzePdf(path, undefined, "en")).writingDirection).toBe("horizontal");
+  });
+
+  it("honors an explicit writing direction", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
+    const path = join(dir, "override.pdf");
+    await makeTextPdf(path);
+    const info = await analyzePdf(path, loadConfig({ M0_WRITING_DIRECTION: "vertical" }));
+    expect(info.writingDirection).toBe("vertical");
+  });
+
+  it("classifies writing direction from character counts", () => {
+    expect(decideWritingDirection(120, 10, "horizontal")).toBe("vertical");
+    expect(decideWritingDirection(10, 120, "vertical")).toBe("horizontal");
+    expect(decideWritingDirection(1, 1, "vertical")).toBe("vertical");
+    expect(decideWritingDirection(1, 1, "horizontal")).toBe("horizontal");
   });
 });

@@ -109,16 +109,16 @@ async function cmdFetch(config: M0Config, drivePath: string, slug: string): Prom
   console.log(`downloaded ${file.path} -> ${dest}`);
 }
 
-async function cmdAnalyze(config: M0Config, slug: string): Promise<void> {
+async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
-  const info = await analyzePdf(join(dir, "source.pdf"), config);
+  const info = await analyzePdf(join(dir, "source.pdf"), config, lang);
   const drivePath = join(dir, "drive.json");
   if (existsSync(drivePath)) {
     const drive = await readJson<{ name: string }>(drivePath);
     info.title = drive.name.replace(/\.pdf$/i, "");
   }
   await writeFile(join(dir, "pages.json"), JSON.stringify(info, null, 2));
-  console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length} title=${info.title}`);
+  console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
 }
 
 async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, lang: string, force: boolean): Promise<void> {
@@ -251,7 +251,7 @@ async function main(): Promise<void> {
     case "doctor": await cmdDoctor(config); return;
     case "list": await cmdList(config, values.query); return;
     case "fetch": await cmdFetch(config, values.path ?? "", slug); return;
-    case "analyze": await cmdAnalyze(config, slug); return;
+    case "analyze": await cmdAnalyze(config, slug, values.lang); return;
     case "ocr": await cmdOcr(config, slug, values.pages, values.lang, values.force); return;
     case "text": await cmdText(config, slug, Number(values.page), values.lang); return;
     case "tts": await cmdTts(config, slug, Number(values.page)); return;

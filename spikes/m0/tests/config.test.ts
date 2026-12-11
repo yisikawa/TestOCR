@@ -32,4 +32,14 @@ describe("loadConfig", () => {
   it("builds a book dir", () => {
     expect(bookDir(loadConfig({ M0_DATA_DIR: "tmp/m0" }), "wagahai")).toBe("tmp/m0/wagahai");
   });
+
+  it("defaults the writing direction to auto", () => {
+    expect(loadConfig({}).writingDirection).toBe("auto");
+  });
+
+  it("reads and validates the writing direction", () => {
+    expect(loadConfig({ M0_WRITING_DIRECTION: "vertical" }).writingDirection).toBe("vertical");
+    expect(loadConfig({ M0_WRITING_DIRECTION: "horizontal" }).writingDirection).toBe("horizontal");
+    expect(() => loadConfig({ M0_WRITING_DIRECTION: "sideways" })).toThrow();
+  });
 });
