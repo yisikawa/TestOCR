@@ -19,6 +19,9 @@ export interface M0Config {
   ollamaEndpoint: string;
   ollamaModel: string;
   ollamaTimeoutMs: number;
+  ocrModel: string;
+  ocrNumCtx: number;
+  ocrTimeoutMs: number;
   gptSovitsEndpoint: string;
   gptSovitsModelVersion: string;
   gptSovitsReferenceWav: string;
@@ -62,6 +65,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     ollamaEndpoint: env.M0_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434",
     ollamaModel: env.M0_OLLAMA_MODEL ?? "qwen2.5:14b",
     ollamaTimeoutMs: numberEnv(env.M0_OLLAMA_TIMEOUT_MS, 300_000),
+    ocrModel: env.M0_OCR_MODEL ?? "glm-ocr",
+    ocrNumCtx: numberEnv(env.M0_OCR_NUM_CTX, 16384),
+    ocrTimeoutMs: numberEnv(env.M0_OCR_TIMEOUT_MS, 300_000),
     gptSovitsEndpoint: env.M0_GPT_SOVITS_ENDPOINT ?? "http://127.0.0.1:9880",
     gptSovitsModelVersion: env.M0_GPT_SOVITS_MODEL_VERSION ?? "v2",
     gptSovitsReferenceWav: env.M0_GPT_SOVITS_REFERENCE_WAV ?? "./data/m0/voices/ref_ja.wav",

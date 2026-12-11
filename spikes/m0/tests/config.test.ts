@@ -42,4 +42,22 @@ describe("loadConfig", () => {
     expect(loadConfig({ M0_WRITING_DIRECTION: "horizontal" }).writingDirection).toBe("horizontal");
     expect(() => loadConfig({ M0_WRITING_DIRECTION: "sideways" })).toThrow();
   });
+
+  it("defaults glm-ocr settings", () => {
+    const config = loadConfig({});
+    expect(config.ocrModel).toBe("glm-ocr");
+    expect(config.ocrNumCtx).toBe(16384);
+    expect(config.ocrTimeoutMs).toBe(300_000);
+  });
+
+  it("reads glm-ocr env overrides", () => {
+    const config = loadConfig({
+      M0_OCR_MODEL: "glm-ocr:q8_0",
+      M0_OCR_NUM_CTX: "8192",
+      M0_OCR_TIMEOUT_MS: "120000",
+    });
+    expect(config.ocrModel).toBe("glm-ocr:q8_0");
+    expect(config.ocrNumCtx).toBe(8192);
+    expect(config.ocrTimeoutMs).toBe(120_000);
+  });
 });

@@ -94,3 +94,66 @@ export function saveOcrResult(result: OcrResult, path: string): void {
 export function loadOcrResult(path: string): OcrResult {
   return JSON.parse(gunzipSync(readFileSync(path)).toString("utf8")) as OcrResult;
 }
+
+export interface GlmOcrOptions {
+  endpoint: string;
+  model?: string;
+  numCtx?: number;
+  timeoutMs?: number;
+  sleeper?: (ms: number) => Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+const GLM_OCR_PROMPT = "Text Recognition:";
+
+export class GlmOcrEngine implements OcrEngine {
+  name = "glm-ocr";
+  private readonly endpoint: string;
+  private readonly model: string;
+  private readonly numCtx: number;
+  private readonly timeoutMs: number;
+  private readonly sleeper: (ms: number) => Promise<void>;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: GlmOcrOptions) {
+    this.endpoint = options.endpoint.replace(/\/+$/, "");
+    this.model = options.model ?? "glm-ocr";
+    this.numCtx = options.numCtx ?? 16384;
+    this.timeoutMs = options.timeoutMs ?? 300_000;
+    this.sleeper = options.sleeper ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  async recognize(imagePath: string): Promise<OcrResult> {
+    const content = readFileSync(imagePath).toString("base64");
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await this.fetchImpl(`${this.endpoint}/api/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: this.model,
+            prompt: GLM_OCR_PROMPT,
+            images: [content],
+            stream: false,
+            options: { num_ctx: this.numCtx, temperature: 0 },
+          }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (!response.ok) {
+          let detail = "";
+          try { detail = (await response.text()).trim().slice(0, 200); } catch { detail = ""; }
+          throw new Error(`ollama request failed: HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+        }
+        const payload = (await response.json()) as { response?: unknown };
+        if (typeof payload.response !== "string") throw new Error('ollama response is missing a "response" string');
+        return { text: payload.response.trim(), blocks: [], detectedLanguages: [], engine: this.name, imageWidth: 0, imageHeight: 0 };
+      } catch (error) {
+        lastError = error;
+        if (attempt < 2) await this.sleeper(1000 * 2 ** attempt);
+      }
+    }
+    throw new Error(`glm-ocr failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  }
+}
