@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -386,5 +386,29 @@ describe("image sidecars and OCR fingerprints", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     await ensurePageOcr(config, dir, info, 1, false, engine, "unavailable");
     expect(statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs).toBe(before);
+  });
+});
+
+describe("ensureTextPage", () => {
+  it("rebuilds text and deletes audio when OCR text changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-text-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    mkdirSync(join(dir, "audio"), { recursive: true });
+    mkdirSync(join(dir, "timings"), { recursive: true });
+    writeFileSync(join(dir, "audio", "chapter_1.mp3"), Buffer.from("old"));
+    writeFileSync(join(dir, "timings", "chapter_1.json"), "{}");
+    const state = { title: info.title, totalPages: info.pageCount, pages: [] };
+    const engine = new FakeOcrEngine("一つ目。二つ目。");
+    await ensurePageOcr(config, dir, info, 1, false, engine, "digest-a");
+    const first = await ensureTextPage(config, dir, info, state, 1, "ja", engine, "digest-a");
+    expect(first.pages[0]!.fingerprint).toBeTruthy();
+    expect(existsSync(join(dir, "audio", "chapter_1.mp3"))).toBe(false);
+    expect(existsSync(join(dir, "timings", "chapter_1.json"))).toBe(false);
+    const reuse = await ensureTextPage(config, dir, info, first, 1, "ja", engine, "digest-a");
+    expect(reuse.pages[0]!.fingerprint).toBe(first.pages[0]!.fingerprint);
   });
 });

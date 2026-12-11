@@ -7,11 +7,11 @@ import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
-import { ANALYZE_VERSION, analyzeFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
+import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
-import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
+import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type PageTimings, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerImage, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
@@ -139,6 +139,41 @@ export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number,
   const text = texts.join("\n\n");
   const language = pageLanguage(text, fallbackLanguage);
   return { pageNo, text, sentences: buildSentences(text, language) };
+}
+
+function textFpFor(dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): string {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  const partCount = page.isSpread ? 2 : 1;
+  const texts: string[] = [];
+  for (let part = 0; part < partCount; part += 1) {
+    texts.push(loadOcrResult(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)).text.trim());
+  }
+  return textFingerprint(texts, pageLanguage(texts.join("\n\n"), fallbackLanguage));
+}
+
+export async function ensureTextPage(
+  config: M0Config,
+  dir: string,
+  info: PdfInfo,
+  state: TextState,
+  pageNo: number,
+  fallbackLanguage: string,
+  engine?: OcrEngine,
+  modelDigest?: string,
+): Promise<TextState> {
+  await ensurePageOcr(config, dir, info, pageNo, false, engine, modelDigest);
+  const built = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);
+  if (!built.text.trim()) throw new Error(`page ${pageNo} has no readable text`);
+  const expected = textFpFor(dir, info, pageNo, fallbackLanguage);
+  const existing = state.pages.find((item) => item.pageNo === pageNo);
+  if (existing?.fingerprint === expected) return state;
+  const page: TextPage = { ...built, fingerprint: expected };
+  const next = upsertTextPage(state, page);
+  await saveTextState(dir, next);
+  await unlink(join(dir, "audio", `chapter_${pageNo}.mp3`)).catch(() => undefined);
+  await unlink(join(dir, "timings", `chapter_${pageNo}.json`)).catch(() => undefined);
+  return next;
 }
 
 export function imagePathsForPage(dir: string, info: PdfInfo, pageNo: number): string[] | null {
@@ -281,18 +316,6 @@ function resolvePageImage(dir: string, info: PdfInfo, pageNo: number, part: numb
   return paths[part]!;
 }
 
-async function textPageFor(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
-  await ensurePageOcr(config, dir, info, pageNo, false);
-  const page = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);
-  if (!page.text.trim()) throw new Error(`page ${pageNo} has no readable text`);
-  return page;
-}
-
-interface PageTimings {
-  sentences: Array<{ text: string; startMs: number; endMs: number }>;
-  durationMs: number;
-}
-
 async function loadTextState(dir: string, info: PdfInfo): Promise<TextState> {
   const path = join(dir, "text.json");
   if (!existsSync(path)) return { title: info.title, totalPages: info.pageCount, pages: [] };
@@ -372,30 +395,33 @@ async function cmdText(config: M0Config, slug: string, pageNo: number, lang: str
   const dir = bookDir(config, slug);
   const info = await ensurePagesInfo(config, dir, lang);
   if (pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo} (total ${info.pageCount})`);
-  const state = await loadTextState(dir, info);
-  const page = await textPageFor(config, dir, info, pageNo, lang);
-  await saveTextState(dir, upsertTextPage(state, page));
+  let state = await loadTextState(dir, info);
+  state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+  const page = state.pages.find((item) => item.pageNo === pageNo)!;
   console.log(`title=${info.title} page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
 
 async function cmdTts(config: M0Config, slug: string, pageNo: number, lang: string): Promise<void> {
   if (!Number.isInteger(pageNo) || pageNo <= 0) throw new Error(`invalid page: ${pageNo}`);
   const dir = bookDir(config, slug);
-  await ensurePagesInfo(config, dir, lang);
-  const textPath = join(dir, "text.json");
-  if (!existsSync(textPath)) throw new Error(`text.json not found; run text --page ${pageNo} first`);
-  const payload = await readJson<{ pages?: Array<Record<string, unknown>> }>(textPath);
-  if (!Array.isArray(payload.pages)) throw new Error("text.json is not page-based; run text --page " + pageNo + " first");
-  const raw = payload.pages.find((page) => Number(page.pageNo) === pageNo);
-  if (!raw) throw new Error(`page not found in text.json: ${pageNo}; run text --page ${pageNo} first`);
-  const sentences = (raw.sentences as Array<{ text: string; ttsText: string; language: string; paragraphIndex: number }>).map((sentence) => ({ ...sentence }));
+  const info = await ensurePagesInfo(config, dir, lang);
+  let state = await loadTextState(dir, info);
+  state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+  const page = state.pages.find((item) => item.pageNo === pageNo)!;
   const profile = buildVoiceProfile(config);
   const engine = new GptSovitsEngine(config);
   const result = await synthesizeChapter({
-    chapterIdx: pageNo, sentences, config, profile, engine,
-    cacheDir: join(dir, "tts_cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
+    chapterIdx: pageNo,
+    sentences: page.sentences,
+    config,
+    profile,
+    engine,
+    cacheDir: join(dir, "tts_cache"),
+    audioDir: join(dir, "audio"),
+    timingsDir: join(dir, "timings"),
+    fingerprint: audioFingerprint(page.fingerprint!, profile.hash, config),
   });
-  console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${sentences.length}`);
+  console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${page.sentences.length}`);
 }
 
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
@@ -412,7 +438,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
     const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
     let page = state.pages.find((item) => item.pageNo === pageNo);
-    if (page && existsSync(audioPath) && existsSync(timingsPath)) {
+    if (page?.fingerprint && existsSync(audioPath) && existsSync(timingsPath)) {
       const timings = await readJson<PageTimings>(timingsPath);
       const counts = sentenceCountsByPart(dir, info, pageNo, lang);
       return {
@@ -420,10 +446,9 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         sentences: assignSentenceParts(timings.sentences, counts), images,
       };
     }
-    if (!page) {
-      page = await textPageFor(config, dir, info, pageNo, lang);
-      state = upsertTextPage(state, page);
-      await saveTextState(dir, state);
+    if (!page?.fingerprint) {
+      state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+      page = state.pages.find((item) => item.pageNo === pageNo)!;
     }
     const counts = sentenceCountsByPart(dir, info, pageNo, lang);
     if (!existsSync(audioPath) || !existsSync(timingsPath)) {
@@ -432,6 +457,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       await synthesizeChapter({
         chapterIdx: pageNo, sentences: page.sentences, config, profile, engine,
         cacheDir: join(dir, "tts_cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
+        fingerprint: audioFingerprint(page.fingerprint!, profile.hash, config),
       });
     }
     const timings = await readJson<PageTimings>(timingsPath);

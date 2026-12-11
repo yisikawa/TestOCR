@@ -9,6 +9,7 @@ export interface TextPage {
   pageNo: number;
   text: string;
   sentences: Sentence[];
+  fingerprint?: string;
 }
 
 const KANA_RE = /[぀-ヿ]/;

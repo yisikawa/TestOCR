@@ -26,8 +26,8 @@ export function buildVoiceProfile(config: M0Config): VoiceProfile {
   return { ...body, referenceWav: config.gptSovitsReferenceWav, hash: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
 }
 
-export function sentenceCacheKey(profileHash: string, text: string): string {
-  return createHash("sha256").update(`gpt_sovits|${profileHash}|${text}`).digest("hex");
+export function sentenceCacheKey(profileHash: string, text: string, config: M0Config): string {
+  return createHash("sha256").update(`gpt_sovits|${profileHash}|${config.audioSampleRate}|${config.audioChannels}|${text}`).digest("hex");
 }
 
 export interface TtsEngine {
@@ -51,7 +51,7 @@ export class GptSovitsEngine implements TtsEngine {
     const endpoint = this.config.gptSovitsEndpoint.replace(/\/+$/, "");
     const body = {
       text, text_lang: textLang, ref_audio_path: resolve(profile.referenceWav), prompt_text: profile.promptText, prompt_lang: profile.promptLang,
-      text_split_method: "cut5", batch_size: 1, media_type: "wav", streaming_mode: false, speed_factor: profile.speed, parallel_infer: true,
+      text_split_method: this.config.ttsTextSplitMethod, batch_size: 1, media_type: "wav", streaming_mode: false, speed_factor: profile.speed, parallel_infer: true,
     };
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -101,17 +101,17 @@ async function probeWavDurationMs(path: string): Promise<number> {
 
 async function normalizeWav(sourcePath: string, targetPath: string, config: M0Config): Promise<void> {
   await mkdir(dirname(targetPath), { recursive: true });
-  await execFileAsync("ffmpeg", ["-y", "-i", sourcePath, "-ar", String(config.audioSampleRate), "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", targetPath], { windowsHide: true });
+  await execFileAsync("ffmpeg", ["-y", "-i", sourcePath, "-ar", String(config.audioSampleRate), "-ac", String(config.audioChannels), "-c:a", "pcm_s16le", "-f", "wav", targetPath], { windowsHide: true });
 }
 
 async function wavToMp3(wavPath: string, mp3Path: string, config: M0Config): Promise<void> {
   await mkdir(dirname(mp3Path), { recursive: true });
-  await execFileAsync("ffmpeg", ["-y", "-i", wavPath, "-ar", String(config.audioSampleRate), "-ac", "1", "-b:a", config.audioBitrate, mp3Path], { windowsHide: true });
+  await execFileAsync("ffmpeg", ["-y", "-i", wavPath, "-ar", String(config.audioSampleRate), "-ac", String(config.audioChannels), "-b:a", config.audioBitrate, mp3Path], { windowsHide: true });
 }
 
 async function makeSilenceWav(path: string, durationMs: number, config: M0Config): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", `anullsrc=r=${config.audioSampleRate}:cl=mono`, "-t", (durationMs / 1000).toFixed(3), "-c:a", "pcm_s16le", "-f", "wav", path], { windowsHide: true });
+  await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", `anullsrc=r=${config.audioSampleRate}:cl=${config.audioChannels === 2 ? "stereo" : "mono"}`, "-t", (durationMs / 1000).toFixed(3), "-c:a", "pcm_s16le", "-f", "wav", path], { windowsHide: true });
 }
 
 function concatPath(path: string): string {
@@ -129,9 +129,17 @@ export interface SynthesizeChapterOptions {
   cacheDir: string;
   audioDir: string;
   timingsDir: string;
+  fingerprint: string;
 }
 
 export interface ChapterTiming { index: number; text: string; ttsText: string; language: string; startMs: number; endMs: number }
+
+export interface PageTimings {
+  chapterIdx: number;
+  sentences: ChapterTiming[];
+  durationMs: number;
+  fingerprint?: string;
+}
 
 export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   const { sentences, config, profile, engine, cacheDir, audioDir, timingsDir } = options;
@@ -140,7 +148,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   const files: Array<{ path: string; durationMs: number; pauseMs: number }> = [];
   for (let index = 0; index < sentences.length; index += 1) {
     const sentence = sentences[index]!;
-    const key = sentenceCacheKey(profile.hash, sentence.ttsText);
+    const key = sentenceCacheKey(profile.hash, sentence.ttsText, config);
     const mp3 = join(cacheDir, `${key}.mp3`);
     const rawWav = join(cacheDir, `${key}.wav`);
     const assemblyWav = join(cacheDir, `${key}.asm.wav`);
@@ -175,7 +183,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   const listPath = join(audioDir, `chapter_${options.chapterIdx}_concat.txt`);
   writeFileSync(listPath, sequence.map((path) => `file ${concatPath(path)}`).join("\n") + "\n");
   const audioPath = join(audioDir, `chapter_${options.chapterIdx}.mp3`);
-  await execFileAsync("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", listPath, "-ar", String(config.audioSampleRate), "-ac", "1", "-b:a", config.audioBitrate, audioPath], { windowsHide: true });
+  await execFileAsync("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", listPath, "-ar", String(config.audioSampleRate), "-ac", String(config.audioChannels), "-b:a", config.audioBitrate, audioPath], { windowsHide: true });
   let cursor = 0;
   const timings: ChapterTiming[] = [];
   for (let index = 0; index < files.length; index += 1) {
@@ -190,7 +198,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   const lastSentenceEndMs = timings[timings.length - 1]!.endMs;
   const durationMs = Math.max(probedChapterDurationMs, lastSentenceEndMs);
   const timingsPath = join(timingsDir, `chapter_${options.chapterIdx}.json`);
-  const payload = { chapterIdx: options.chapterIdx, sentences: timings, durationMs };
+  const payload: PageTimings = { chapterIdx: options.chapterIdx, sentences: timings, durationMs, fingerprint: options.fingerprint };
   writeFileSync(timingsPath, JSON.stringify(payload, null, 2));
   return { audioPath, timingsPath, durationMs, timings: payload };
 }

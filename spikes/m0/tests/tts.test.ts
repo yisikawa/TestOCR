@@ -25,7 +25,7 @@ describe("tts", () => {
     const profile = buildVoiceProfile(config);
     expect(profile.hash).toHaveLength(64);
     expect(profile.referenceSha256).toBe(createHash("sha256").update(makeWav(1000)).digest("hex"));
-    expect(sentenceCacheKey(profile.hash, "本文")).toHaveLength(64);
+    expect(sentenceCacheKey(profile.hash, "本文", config)).toHaveLength(64);
   });
 
   it("synthesizes a chapter with a fake engine", async () => {
@@ -40,8 +40,10 @@ describe("tts", () => {
       sentences: [{ text: "一文目。", ttsText: "一文目。", language: "ja", paragraphIndex: 0 }, { text: "二文目。", ttsText: "二文目。", language: "ja", paragraphIndex: 0 }],
       config, profile, engine,
       cacheDir: join(dir, "cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings"),
+      fingerprint: "test-fp",
     });
     expect(result.audioPath).toMatch(/chapter_0\.mp3$/);
+    expect(result.timings.fingerprint).toBe("test-fp");
     expect(result.timings.sentences).toHaveLength(2);
     expect(result.timings.sentences[1]!.startMs).toBeGreaterThan(0);
     expect(result.timings.sentences[0]!.endMs).toBe(300);
