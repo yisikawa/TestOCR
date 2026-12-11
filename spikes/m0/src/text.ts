@@ -130,3 +130,16 @@ export function buildSentences(text: string, defaultLanguage: string): Sentence[
   });
   return sentences;
 }
+
+export interface TextState {
+  title: string;
+  totalPages: number;
+  pages: TextPage[];
+}
+
+export function upsertTextPage(state: TextState, page: TextPage): TextState {
+  const pages = state.pages.filter((item) => item.pageNo !== page.pageNo);
+  pages.push(page);
+  pages.sort((a, b) => a.pageNo - b.pageNo);
+  return { ...state, pages };
+}

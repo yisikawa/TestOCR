@@ -8,9 +8,9 @@ import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
-import { DocumentAiEngine, loadOcrResult, saveOcrResult } from "./ocr.js";
-import { detectLanguage, type PageContent, type TextPage } from "./text.js";
-import { buildPagesFromFormattedPages, formatPagesWithOllama, listOllamaModels, upsertTextPage, type TextState } from "./llm.js";
+import { GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
+import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
+import { listOllamaModels } from "./llm.js";
 import { loadSettings, saveSettings } from "./settings.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerPage } from "./server.js";
@@ -37,19 +37,61 @@ export function parsePages(value: string): number[] {
 async function readJson<T>(path: string): Promise<T> { return JSON.parse(await readFile(path, "utf8")) as T; }
 function pad(pageNo: number): string { return String(pageNo).padStart(4, "0"); }
 
-function pageContents(dir: string, page: PdfInfo["pages"][number]): PageContent[] {
-  const parts = [0, 1].filter((part) => existsSync(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`)));
-  if (parts.length === 0) return [{ pageNo: page.pageNo, part: 0, text: page.text, blocks: [], width: 0, height: 0, fromOcr: false }];
-  return parts.map((part) => {
-    const result = loadOcrResult(join(dir, "ocr", `p${pad(page.pageNo)}_${part}.json.gz`));
-    return { pageNo: page.pageNo, part, text: result.text, blocks: result.blocks, width: result.imageWidth, height: result.imageHeight, fromOcr: true };
-  });
-}
-
-function loadPageContents(dir: string, info: PdfInfo, pageNo: number): PageContent[] {
+export async function ensurePageOcr(
+  config: M0Config,
+  dir: string,
+  info: PdfInfo,
+  pageNo: number,
+  force: boolean,
+  engine: OcrEngine = new GlmOcrEngine({
+    endpoint: config.ollamaEndpoint,
+    model: config.ocrModel,
+    numCtx: config.ocrNumCtx,
+    timeoutMs: config.ocrTimeoutMs,
+  }),
+): Promise<void> {
   const page = info.pages.find((item) => item.pageNo === pageNo);
   if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
-  return pageContents(dir, page);
+  const partCount = page.isSpread ? 2 : 1;
+  const missing = Array.from({ length: partCount }, (_, part) => part).filter((part) => {
+    const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
+    if (!existsSync(out) || force) return true;
+    return loadOcrResult(out).engine !== engine.name;
+  });
+  if (missing.length === 0) return;
+  const images: RenderedImage[] = page.isSpread
+    ? await renderSpreadHalves(
+        join(dir, "source.pdf"), pageNo, join(dir, "tmp"),
+        config.ocrDpi,
+        info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
+        config.ocrJpegQuality,
+      )
+    : [await renderPageJpeg(join(dir, "source.pdf"), pageNo, join(dir, "tmp", `p${pad(pageNo)}.jpg`), config.ocrDpi, config.ocrJpegQuality)];
+  for (const part of missing) {
+    const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
+    const result = await engine.recognize(images[part]!.path, `p${pageNo}_${part}`);
+    saveOcrResult({ ...result, imageWidth: images[part]!.width, imageHeight: images[part]!.height }, out);
+    console.log(`ocr p${pageNo} part=${part} chars=${result.text.length}`);
+  }
+}
+
+export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): TextPage {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  const parts = [0, 1].filter((part) => existsSync(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)));
+  const texts = parts
+    .map((part) => loadOcrResult(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)).text.trim())
+    .filter(Boolean);
+  const text = texts.join("\n\n");
+  const language = pageLanguage(text, fallbackLanguage);
+  return { pageNo, text, sentences: buildSentences(text, language) };
+}
+
+async function textPageFor(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
+  await ensurePageOcr(config, dir, info, pageNo, false);
+  const page = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);
+  if (!page.text.trim()) throw new Error(`page ${pageNo} has no readable text`);
+  return page;
 }
 
 interface PageTimings {
@@ -75,14 +117,6 @@ async function saveTextState(dir: string, state: TextState): Promise<void> {
 function pageLanguage(text: string, fallback: string): string {
   const language = detectLanguage(text);
   return language === "unknown" ? fallback : language;
-}
-
-async function formatOnePage(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
-  const [formatted] = await formatPagesWithOllama(loadPageContents(dir, info, pageNo), config);
-  if (!formatted) throw new Error(`failed to format page ${pageNo}`);
-  const [page] = buildPagesFromFormattedPages([formatted], pageLanguage(formatted.text, fallbackLanguage));
-  if (!page) throw new Error(`failed to build page ${pageNo}`);
-  return page;
 }
 
 async function cmdDoctor(config: M0Config): Promise<void> {
@@ -121,24 +155,18 @@ async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise
   console.log(`pages=${info.pageCount} needsOcr=${info.pages.filter((page) => page.needsOcr).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
 }
 
-async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, lang: string, force: boolean): Promise<void> {
+async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefined, force: boolean): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
-  const selected = pagesText ? parsePages(pagesText) : info.pages.filter((page) => page.needsOcr).map((page) => page.pageNo);
-  const engine = DocumentAiEngine.fromConfig(config);
+  const selected = pagesText ? parsePages(pagesText) : info.pages.map((page) => page.pageNo);
+  const engine = new GlmOcrEngine({
+    endpoint: config.ollamaEndpoint,
+    model: config.ocrModel,
+    numCtx: config.ocrNumCtx,
+    timeoutMs: config.ocrTimeoutMs,
+  });
   for (const pageNo of selected) {
-    const page = info.pages.find((item) => item.pageNo === pageNo);
-    if (!page) continue;
-    const images: RenderedImage[] = page.isSpread
-      ? await renderSpreadHalves(join(dir, "source.pdf"), pageNo, join(dir, "tmp"), config.ocrDpi, lang === "ja" ? "right-to-left" : "left-to-right", config.ocrJpegQuality)
-      : [await renderPageJpeg(join(dir, "source.pdf"), pageNo, join(dir, "tmp", `p${pad(pageNo)}.jpg`), config.ocrDpi, config.ocrJpegQuality)];
-    for (let part = 0; part < images.length; part += 1) {
-      const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
-      if (existsSync(out) && !force) continue;
-      const result = await engine.recognize(images[part]!.path);
-      saveOcrResult({ ...result, imageWidth: images[part]!.width, imageHeight: images[part]!.height }, out);
-      console.log(`ocr p${pageNo} part=${part} chars=${result.text.length}`);
-    }
+    await ensurePageOcr(config, dir, info, pageNo, force, engine);
   }
 }
 
@@ -147,10 +175,8 @@ async function cmdText(config: M0Config, slug: string, pageNo: number, lang: str
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
   if (pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo} (total ${info.pageCount})`);
-  const settings = await loadSettings(join(dir, "settings.json"), config.ollamaModel);
-  const runtimeConfig = { ...config, ollamaModel: settings.ollamaModel };
   const state = await loadTextState(dir, info);
-  const page = await formatOnePage(runtimeConfig, dir, info, pageNo, lang);
+  const page = await textPageFor(config, dir, info, pageNo, lang);
   await saveTextState(dir, upsertTextPage(state, page));
   console.log(`title=${info.title} page=${page.pageNo} chars=${page.text.length} sentences=${page.sentences.length}`);
 }
@@ -195,7 +221,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
     }
     if (!page) {
-      page = await formatOnePage(runtimeConfig, dir, info, pageNo, lang);
+      page = await textPageFor(runtimeConfig, dir, info, pageNo, lang);
       state = upsertTextPage(state, page);
       await saveTextState(dir, state);
     }
@@ -252,7 +278,7 @@ async function main(): Promise<void> {
     case "list": await cmdList(config, values.query); return;
     case "fetch": await cmdFetch(config, values.path ?? "", slug); return;
     case "analyze": await cmdAnalyze(config, slug, values.lang); return;
-    case "ocr": await cmdOcr(config, slug, values.pages, values.lang, values.force); return;
+    case "ocr": await cmdOcr(config, slug, values.pages, values.force); return;
     case "text": await cmdText(config, slug, Number(values.page), values.lang); return;
     case "tts": await cmdTts(config, slug, Number(values.page)); return;
     case "serve": await cmdServe(config, slug, Number(values.port), values.lang); return;
