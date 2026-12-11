@@ -201,18 +201,18 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 
 ### 7.2 計画（キャッシュ自動無効化、未実装）
 
-設計: [`specs/2026-12-11-cache-invalidation-design.md`](specs/2026-12-11-cache-invalidation-design.md)。ただし監査で以下の前提崩れが判明しており、**実装前に設計改訂が必要**。
+設計: [`specs/2026-12-11-cache-invalidation-design.md`](specs/2026-12-11-cache-invalidation-design.md)。2026-12-11 の監査指摘8項目は設計へ反映済み。
 
-1. **解析設定のフィンガープリント不足**: `M0_WRITING_DIRECTION` / `M0_SPREAD_THRESHOLD` / `--lang` を変えても `pages.json` を再解析しない。解析入力のフィンガープリントを `pages.json` に保存し、不一致で再解析する
-2. **`prepare` の順序**: 現行の早期return（text/audio が揃えば即返す）を廃止し、画像 → OCR検証 → テキスト検証 → 音声検証 の順に再構成する
-3. **テキスト検証の置き場所**: `textPageFor` は `text.json` を読まない。検証・再構築・音声削除は `prepare` で行う（または `textPageFor` を read-validate-write に変更）
-4. **`synthesizeChapter` の署名**: timings の唯一の書き手であり、fingerprint を受け取れない。`audioFp` を受け取って書き込むよう変更する
-5. **型の所在**: `PageTimings` は `cli.ts` のローカル型。`tts.ts` に移して export する
-6. **`audioFp` の入力不足**: `audioChannels`、`ttsTextSplitMethod`（現行 `cut5` 固定）等、出力に影響する TTS 入力を含める
-7. **GC の対象限定**: `tmp/model-compare/`、`chapter_0`、`_silence_*.wav`、`*_concat.txt`、`.asm.wav` を誤削除しないよう、ページ成果物のパターンに限定する
-8. **Ollama モデル同一タグ更新**: `glm-ocr` タグの実体ダイジェストが変わっても `ocrFp` は変わらない。`/api/tags` のダイジェストを fp に含めるか、制約として明記する
+- 解析入力（PDF・方向設定・見開き閾値・言語）の `analyzeFp` を `pages.json` に保存し、不一致で再解析
+- `prepare` の早期returnを廃止し、画像→OCR→テキスト→音声の順で毎回検証
+- テキスト検証・再構築・音声削除は `ensureTextPage` に集約
+- `synthesizeChapter` が `audioFp` を受け取り timings に書き込む
+- `PageTimings` を `tts.ts` に移して export
+- `audioChannels` / `ttsTextSplitMethod` を設定化し `audioFp` に含める
+- GC はページ成果物のパターンに限定（`model-compare/`・`chapter_0`・silence・concat を保護）
+- Ollama のモデルダイジェストを `ocrFp` に含める
 
-その他の計画内容（fp の段階定義、サイドカー、`?v=` URL、起動時 GC、既存成果物の一度きり再生成）は設計書のとおり。
+実装は未着手。
 
 ## 8. 用語集
 
@@ -232,7 +232,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | 文書 | 役割 | 状態 |
 |---|---|---|
 | **本文書（design-overview）** | 現行システムの唯一の正 | 現行 |
-| `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **計画（未実装）**。§7.2 の改訂待ち |
+| `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **計画（未実装）**。§7.2 の改訂は反映済み |
 | `audits/2026-12-11-*.md` | 2026-12-11 の整合性監査 | 監査記録 |
 
 2026-12-11 の整理で、旧設計書（v1・v2・M0R・ローカルOCR・ページ画像表示）と完了済み計画は削除した。内容は Git 履歴と本文書に集約している。
