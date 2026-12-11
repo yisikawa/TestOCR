@@ -1,15 +1,15 @@
 import "dotenv/config";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
-import { ANALYZE_VERSION, analyzeFingerprint, sha256File } from "./fingerprint.js";
+import { ANALYZE_VERSION, analyzeFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
-import { GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
+import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerImage, type PlayerPage } from "./server.js";
@@ -43,32 +43,38 @@ export async function ensurePageOcr(
   pageNo: number,
   force: boolean,
   engine: OcrEngine = GlmOcrEngine.fromConfig(config),
+  modelDigest?: string,
 ): Promise<void> {
   const page = info.pages.find((item) => item.pageNo === pageNo);
   if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  const digest = modelDigest ?? (await fetchOllamaModelDigest(config));
+  const fp = digest === "unavailable" ? null : ocrFpFor(config, info, pageNo, digest);
   const partCount = page.isSpread ? 2 : 1;
   const missing = Array.from({ length: partCount }, (_, part) => part).filter((part) => {
     const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
     if (!existsSync(out) || force) return true;
     try {
-      return loadOcrResult(out).engine !== engine.name;
+      const cached = loadOcrResult(out);
+      return cached.engine !== engine.name || (fp !== null && cached.fingerprint !== fp);
     } catch {
       return true;
     }
   });
   if (missing.length === 0) return;
-  const images: RenderedImage[] = page.isSpread
-    ? await renderSpreadHalves(
-        join(dir, "source.pdf"), pageNo, join(dir, "tmp"),
-        config.ocrDpi,
-        info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
-        config.ocrJpegQuality,
-      )
-    : [await renderPageJpeg(join(dir, "source.pdf"), pageNo, join(dir, "tmp", `p${pad(pageNo)}.jpg`), config.ocrDpi, config.ocrJpegQuality)];
+  await ensurePageImages(config, dir, info, pageNo);
+  const imagePaths = imagePathsForPage(dir, info, pageNo)!;
+  const meta = readImageMeta(imageMetaPath(dir, pageNo));
   for (const part of missing) {
     const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
-    const result = await engine.recognize(images[part]!.path);
-    saveOcrResult({ ...result, imageWidth: images[part]!.width, imageHeight: images[part]!.height }, out);
+    const name = basename(imagePaths[part]!);
+    const dims = meta?.files.find((file) => file.name === name);
+    const result = await engine.recognize(imagePaths[part]!);
+    saveOcrResult({
+      ...result,
+      imageWidth: dims?.width ?? result.imageWidth,
+      imageHeight: dims?.height ?? result.imageHeight,
+      fingerprint: fp ?? undefined,
+    }, out);
     console.log(`ocr p${pageNo} part=${part} chars=${result.text.length}`);
   }
 }
@@ -80,11 +86,12 @@ export async function ocrPages(
   pageNos: number[],
   force: boolean,
   engine: OcrEngine = GlmOcrEngine.fromConfig(config),
+  modelDigest?: string,
 ): Promise<{ failed: number }> {
   let failed = 0;
   for (const pageNo of pageNos) {
     try {
-      await ensurePageOcr(config, dir, info, pageNo, force, engine);
+      await ensurePageOcr(config, dir, info, pageNo, force, engine, modelDigest);
     } catch (error) {
       failed += 1;
       console.error(`ocr p${pageNo} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -143,6 +150,51 @@ export function imagePathsForPage(dir: string, info: PdfInfo, pageNo: number): s
   return [join(dir, "tmp", `p${pad(pageNo)}_${first}.jpg`), join(dir, "tmp", `p${pad(pageNo)}_${second}.jpg`)];
 }
 
+interface ImageMetaFile { name: string; width: number; height: number }
+interface ImageMeta { fingerprint: string; files: ImageMetaFile[] }
+
+function imageMetaPath(dir: string, pageNo: number): string {
+  return join(dir, "tmp", `p${pad(pageNo)}.meta.json`);
+}
+
+function readImageMeta(path: string): ImageMeta | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as ImageMeta;
+  } catch {
+    return null;
+  }
+}
+
+function renderFpFor(config: M0Config, info: PdfInfo, pageNo: number): string {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
+  if (!info.sourceSha256) throw new Error("pages.json is missing sourceSha256; run analyze again");
+  return renderFingerprint({
+    sourceSha256: info.sourceSha256,
+    writingDirection: info.writingDirection,
+    isSpread: page.isSpread,
+    ocrDpi: config.ocrDpi,
+    ocrJpegQuality: config.ocrJpegQuality,
+  });
+}
+
+function ocrFpFor(config: M0Config, info: PdfInfo, pageNo: number, modelDigest: string): string {
+  return ocrFingerprint(renderFpFor(config, info, pageNo), config, modelDigest);
+}
+
+async function renderPageImages(config: M0Config, dir: string, info: PdfInfo, pageNo: number): Promise<RenderedImage[]> {
+  const paths = imagePathsForPage(dir, info, pageNo);
+  if (!paths) throw new Error(`page not found in pages.json: ${pageNo}`);
+  if (paths.length === 1) {
+    return [await renderPageJpeg(join(dir, "source.pdf"), pageNo, paths[0]!, config.ocrDpi, config.ocrJpegQuality)];
+  }
+  return renderSpreadHalves(
+    join(dir, "source.pdf"), pageNo, join(dir, "tmp"), config.ocrDpi,
+    info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
+    config.ocrJpegQuality,
+  );
+}
+
 export async function ensurePageImages(
   config: M0Config,
   dir: string,
@@ -151,24 +203,21 @@ export async function ensurePageImages(
 ): Promise<string[]> {
   const paths = imagePathsForPage(dir, info, pageNo);
   if (!paths) throw new Error(`page not found in pages.json: ${pageNo}`);
-  if (paths.length === 1) {
-    const out = paths[0]!;
-    if (!existsSync(out)) {
-      await renderPageJpeg(join(dir, "source.pdf"), pageNo, out, config.ocrDpi, config.ocrJpegQuality);
-    }
-    return paths;
-  }
-  if (!paths.every((path) => existsSync(path))) {
-    await renderSpreadHalves(
-      join(dir, "source.pdf"),
-      pageNo,
-      join(dir, "tmp"),
-      config.ocrDpi,
-      info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
-      config.ocrJpegQuality,
-    );
-  }
-  return paths;
+  const fp = renderFpFor(config, info, pageNo);
+  const names = paths.map((path) => basename(path));
+  const meta = readImageMeta(imageMetaPath(dir, pageNo));
+  const valid = meta?.fingerprint === fp
+    && Array.isArray(meta.files)
+    && meta.files.length === names.length
+    && names.every((name) => meta.files.some((file) => file.name === name))
+    && paths.every((path) => existsSync(path));
+  if (valid) return paths;
+  for (const path of paths) await unlink(path).catch(() => undefined);
+  await unlink(imageMetaPath(dir, pageNo)).catch(() => undefined);
+  const rendered = await renderPageImages(config, dir, info, pageNo);
+  const files = rendered.map((image) => ({ name: basename(image.path), width: image.width, height: image.height }));
+  await writeFile(imageMetaPath(dir, pageNo), JSON.stringify({ fingerprint: fp, files }, null, 2));
+  return rendered.map((image) => image.path);
 }
 
 export async function prepareImages(
@@ -179,7 +228,8 @@ export async function prepareImages(
 ): Promise<PlayerImage[]> {
   try {
     const imagePaths = await ensurePageImages(config, dir, info, pageNo);
-    return imagePaths.map((_path, part) => ({ part, url: `/api/pages/${pageNo}/image/${part}` }));
+    const version = shortFingerprint(renderFpFor(config, info, pageNo));
+    return imagePaths.map((_path, part) => ({ part, url: `/api/pages/${pageNo}/image/${part}?v=${version}` }));
   } catch (error) {
     console.warn(`page ${pageNo}: image render failed: ${error instanceof Error ? error.message : String(error)}`);
     return [];
@@ -312,7 +362,8 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
   const dir = bookDir(config, slug);
   const info = await ensurePagesInfo(config, dir, lang);
   const selected = pagesText ? parsePages(pagesText) : info.pages.map((page) => page.pageNo);
-  const { failed } = await ocrPages(config, dir, info, selected, force);
+  const digest = await fetchOllamaModelDigest(config);
+  const { failed } = await ocrPages(config, dir, info, selected, force, undefined, digest);
   if (failed > 0) process.exitCode = 1;
 }
 

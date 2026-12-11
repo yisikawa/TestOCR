@@ -2,8 +2,9 @@ import { createServer } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { FakeOcrEngine, GlmOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
+import { describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { FakeOcrEngine, GlmOcrEngine, fetchOllamaModelDigest, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 
 interface StubServer {
   url: string;
@@ -39,6 +40,27 @@ function imageFile(): string {
   writeFileSync(path, Buffer.from([1, 2, 3]));
   return path;
 }
+
+describe("fetchOllamaModelDigest", () => {
+  it("reads the model digest from /api/tags", async () => {
+    const config = loadConfig({ M0_OCR_MODEL: "glm-ocr" });
+    const fakeFetch = (async () => new Response(JSON.stringify({
+      models: [{ name: "glm-ocr:latest", digest: "sha256:abc" }],
+    }), { status: 200 })) as typeof fetch;
+    await expect(fetchOllamaModelDigest(config, fakeFetch)).resolves.toBe("sha256:abc");
+  });
+
+  it("returns unavailable when the digest cannot be read", async () => {
+    const config = loadConfig({});
+    const fakeFetch = (async () => new Response("no", { status: 500 })) as typeof fetch;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(fetchOllamaModelDigest(config, fakeFetch)).resolves.toBe("unavailable");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
 
 describe("ocr", () => {
   it("round-trips gzip", async () => {

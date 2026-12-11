@@ -8,6 +8,7 @@ export interface OcrResult {
   engine: string;
   imageWidth: number;
   imageHeight: number;
+  fingerprint?: string;
 }
 
 export interface OcrEngine {
@@ -101,5 +102,22 @@ export class GlmOcrEngine implements OcrEngine {
       }
     }
     throw new Error(`glm-ocr failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  }
+}
+
+export async function fetchOllamaModelDigest(config: M0Config, fetchImpl: typeof fetch = fetch): Promise<string> {
+  try {
+    const response = await fetchImpl(`${config.ollamaEndpoint.replace(/\/+$/, "")}/api/tags`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = (await response.json()) as { models?: Array<{ name?: string; model?: string; digest?: string }> };
+    const found = body.models?.find((item) => {
+      const names = [item.name, item.model];
+      return names.some((name) => name === config.ocrModel || name === `${config.ocrModel}:latest`);
+    });
+    if (!found?.digest) throw new Error(`model not found: ${config.ocrModel}`);
+    return found.digest;
+  } catch (error) {
+    console.warn(`ollama model digest unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    return "unavailable";
   }
 }

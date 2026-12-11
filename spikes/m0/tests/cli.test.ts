@@ -50,19 +50,20 @@ describe("ensurePageOcr", () => {
     const path = join(dir, "source.pdf");
     await makeImagePdf(path);
     const info = await analyzePdf(path, loadConfig({ M0_OCR_DPI: "72" }));
+    info.sourceSha256 = "a".repeat(64);
     const config = loadConfig({ M0_OCR_DPI: "72" });
     const engine = new CountingFakeEngine("テスト本文");
 
-    await ensurePageOcr(config, dir, info, 1, false, engine);
+    await ensurePageOcr(config, dir, info, 1, false, engine, "test-digest");
     const out = join(dir, "ocr", "p0001_0.json.gz");
     expect(existsSync(out)).toBe(true);
     expect(engine.calls).toBe(1);
     expect(loadOcrResult(out)).toMatchObject({ text: "テスト本文", engine: "fake" });
 
-    await ensurePageOcr(config, dir, info, 1, false, engine);
+    await ensurePageOcr(config, dir, info, 1, false, engine, "test-digest");
     expect(engine.calls).toBe(1);
 
-    await ensurePageOcr(config, dir, info, 1, true, engine);
+    await ensurePageOcr(config, dir, info, 1, true, engine, "test-digest");
     expect(engine.calls).toBe(2);
   });
 
@@ -72,11 +73,12 @@ describe("ensurePageOcr", () => {
     await makeImagePdf(path);
     const config = loadConfig({ M0_OCR_DPI: "72" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     mkdirSync(join(dir, "ocr"), { recursive: true });
     writeFileSync(join(dir, "ocr", "p0001_0.json.gz"), "not a gzip file");
     const engine = new CountingFakeEngine("再取得した本文");
 
-    await ensurePageOcr(config, dir, info, 1, false, engine);
+    await ensurePageOcr(config, dir, info, 1, false, engine, "test-digest");
 
     expect(engine.calls).toBe(1);
     expect(loadOcrResult(join(dir, "ocr", "p0001_0.json.gz")).text).toBe("再取得した本文");
@@ -90,11 +92,12 @@ describe("ocrPages", () => {
     await makeImagePdf(path, 2);
     const config = loadConfig({ M0_OCR_DPI: "72" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     expect(info.pageCount).toBe(2);
     const engine = new FailFirstEngine("本文です");
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const result = await ocrPages(config, dir, info, [1, 2], false, engine);
+      const result = await ocrPages(config, dir, info, [1, 2], false, engine, "test-digest");
       expect(result).toEqual({ failed: 1 });
     } finally {
       errorSpy.mockRestore();
@@ -190,6 +193,7 @@ describe("ensurePageImages", () => {
     await makeImagePdf(path);
     const config = loadConfig({ M0_OCR_DPI: "72" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     const first = await ensurePageImages(config, dir, info, 1);
     expect(first).toHaveLength(1);
     expect(existsSync(first[0]!)).toBe(true);
@@ -206,6 +210,7 @@ describe("ensurePageImages", () => {
     await makeImagePdf(path, 1, [842, 595]);
     const config = loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "vertical" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     expect(info.pages[0]?.isSpread).toBe(true);
     const images = await ensurePageImages(config, dir, info, 1);
     expect(images).toHaveLength(2);
@@ -220,6 +225,7 @@ describe("ensurePageImages", () => {
     await makeImagePdf(path, 1, [842, 595]);
     const config = loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "horizontal" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     const images = await ensurePageImages(config, dir, info, 1);
     expect(images[0]).toContain("_left.jpg");
     expect(images[1]).toContain("_right.jpg");
@@ -233,6 +239,7 @@ describe("prepareImages", () => {
     await makeImagePdf(path);
     const config = loadConfig({ M0_OCR_DPI: "72" });
     const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
     unlinkSync(path);
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -325,5 +332,59 @@ describe("ensurePagesInfo", () => {
     const changed = await ensurePagesInfo(loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "horizontal" }), dir, "ja");
     expect(changed.analysisFingerprint).not.toBe(first.analysisFingerprint);
     expect(changed.writingDirection).toBe("horizontal");
+  });
+});
+
+describe("image sidecars and OCR fingerprints", () => {
+  it("re-renders images when the sidecar fingerprint changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-sidecar-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    const first = await ensurePageImages(config, dir, info, 1);
+    expect(existsSync(join(dir, "tmp", "p0001.meta.json"))).toBe(true);
+    const before = statSync(first[0]!).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await ensurePageImages(config, dir, info, 1);
+    expect(statSync(first[0]!).mtimeMs).toBe(before);
+    const changed = await ensurePageImages(loadConfig({ M0_OCR_DPI: "150" }), dir, info, 1);
+    expect(statSync(changed[0]!).mtimeMs).not.toBe(before);
+  });
+
+  it("re-OCRs when the fingerprint mismatches and adds ?v to prepare image URLs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-ocrfp-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    const engine = new FakeOcrEngine("本文。");
+    await ensurePageOcr(config, dir, info, 1, false, engine, "digest-a");
+    const afterFirst = statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await ensurePageOcr(config, dir, info, 1, false, engine, "digest-a");
+    expect(statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs).toBe(afterFirst);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await ensurePageOcr(config, dir, info, 1, false, engine, "digest-b");
+    expect(statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs).not.toBe(afterFirst);
+    const images = await prepareImages(config, dir, info, 1);
+    expect(images[0]!.url).toContain("?v=");
+  });
+
+  it("reuses OCR caches when the ollama digest is unavailable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-ocravail-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    const engine = new FakeOcrEngine("本文。");
+    await ensurePageOcr(config, dir, info, 1, false, engine, "digest-a");
+    const before = statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await ensurePageOcr(config, dir, info, 1, false, engine, "unavailable");
+    expect(statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs).toBe(before);
   });
 });
