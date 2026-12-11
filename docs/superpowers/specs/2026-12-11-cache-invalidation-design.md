@@ -54,7 +54,7 @@
 | `analyzeFp` | `ANALYZE_VERSION`, `sourceSha256`, `writingDirection` 設定値（`auto`/`vertical`/`horizontal`）, `spreadThreshold`, `lang` |
 | `renderFp` | `RENDER_VERSION`, `sourceSha256`, `PdfInfo.writingDirection`（解決済み実効値）, `isSpread`, `ocrDpi`, `ocrJpegQuality` |
 | `ocrFp` | `renderFp`, `ocrModel`, `ocrModelDigest`, `ocrNumCtx`, `OCR_PROMPT_VERSION` |
-| `textFp` | 全 part の `ocrFp`（part 順）, `language`, `TEXT_VERSION` |
+| `textFp` | 全 part の OCR テキスト（part 順）の SHA-256, `language`, `TEXT_VERSION` |
 | `audioFp` | `textFp`, `VoiceProfile.hash`（既存）, `sentencePauseMs`, `paragraphPauseMs`, `audioBitrate`, `audioSampleRate`, `audioChannels`, `ttsTextSplitMethod`, `TTS_VERSION` |
 
 - `analyzeFp` は**設定の生値**を使う。これにより `M0_WRITING_DIRECTION` / `M0_SPREAD_THRESHOLD` / `--lang` の変更が再解析を引き起こす。
@@ -72,7 +72,7 @@
 | OCR | `ocr/p####_{part}.json.gz` の JSON 内 | `fingerprint?: string`（=`ocrFp`） |
 | `text.json` | `TextState.pages[].` | `fingerprint?: string`（=`textFp`） |
 | 音声/timings | `timings/chapter_N.json` 内 | `fingerprint?: string`（=`audioFp`）。mp3 と同時生成のため音声の検証を兼ねる |
-| 文単位TTSキャッシュ | `tts_cache/` | 既存の `sentenceCacheKey(profileHash, text)` のまま |
+| 文単位TTSキャッシュ | `tts_cache/` | `sentenceCacheKey(profileHash, text, audioSampleRate, audioChannels)`。音声形式の変更も無効化する |
 
 `files` はサイドカーの自己記述用。検証時は fp の一致に加えて対象ファイルの存在を確認する。
 
@@ -85,7 +85,7 @@
    - 不一致・欠落・サイドカー破損 → 対象ページの画像とサイドカーを削除 → 描画 → サイドカー書き込み
    - 削除・サイドカー書き込みの失敗は警告に留め、描画結果は返す
 2. **OCR** `ensurePageOcr`
-   - 各 part の `ocrFp` を計算。キャッシュの `fingerprint` が一致すれば再利用
+   - Ollama のモデルダイジェストを取得（ベストエフォート）し、各 part の `ocrFp` を計算。キャッシュの `fingerprint` が一致すれば再利用
    - 不一致・欠落・破損 → その part の gz を削除 → OCR → `fingerprint` 付きで保存
    - `--force` は従来どおり fp を無視して全 part を再生成
 3. **テキスト** `ensureTextPage`（新設。`prepare` / `cmdText` が使用）
@@ -107,8 +107,7 @@
 
 1. `pages.json` を読み、`analyzeFp` を計算する
 2. `analysisFingerprint` が無い、または不一致なら `analyzePdf` を再実行して `pages.json` を上書きし、`sourceSha256` / `analyzeVersion` / `analysisFingerprint` を保存する（再解析は数秒）
-3. Ollama のモデルダイジェストを取得する（ベストエフォート。失敗時は警告して `"unavailable"`）
-4. `serve` は続けて起動時 GC を行う（**パターン限定**）
+3. `serve` は続けて起動時 GC を行う（**パターン限定**）
    - `tmp/`: `p\d{4}\.jpg` / `p\d{4}_(right|left)\.jpg` / `p\d{4}\.meta\.json` のみ対象。ページ数超過・part 構成不一致・`renderFp` 不一致を削除。`model-compare/` や未知ファイルは触らない
    - `ocr/`: `p\d{4}_\d\.json\.gz` のみ対象。ページ数超過・part 構成不一致・`ocrFp` 不一致を削除
    - `tts_cache/`: `<64hex>.mp3` と `<64hex>.asm.wav` のみ対象。`text.json` の全ページの文から現行プロファイルで `sentenceCacheKey` を再計算し、集合に無い組を削除。プロファイルを構築できない場合は警告してスキップ
@@ -143,7 +142,7 @@ export interface RenderFingerprintInput {
 export function analyzeFingerprint(input: AnalyzeFingerprintInput): string;
 export function renderFingerprint(input: RenderFingerprintInput): string;
 export function ocrFingerprint(renderFp: string, config: M0Config, modelDigest: string): string;
-export function textFingerprint(ocrFps: string[], language: string): string;
+export function textFingerprint(partTexts: string[], language: string): string;
 export function audioFingerprint(textFp: string, profileHash: string, config: M0Config): string;
 export function shortFingerprint(fp: string): string; // 先頭8桁
 export function sha256File(path: string): string;
@@ -159,9 +158,9 @@ export function sha256File(path: string): string;
 
 ### 5.3 `cli.ts`
 
-- `ensurePagesInfo`: 解析 fp の検証と再解析、モデルダイジェスト取得（戻り値のダイジェストを `ensurePageOcr` / `prepare` に渡す）
+- `ensurePagesInfo`: 解析 fp の検証と再解析
 - `ensurePageImages`: サイドカー検証・削除・書き込み
-- `ensurePageOcr`: part ごとの fp 検証（ダイジェストを含む）
+- `ensurePageOcr`: Ollama のモデルダイジェストを取得し、part ごとの fp 検証（ダイジェストを含む）
 - `ensureTextPage`: `text.json` の read-validate-write。不一致時の音声/timings 削除
 - `prepare`: 早期returnを廃止し、§4.2 の順序に再構成。URL に `?v=` を付与
 - `prepareImages`: 画像 URL に `?v=<renderFp>` を付与
@@ -176,6 +175,7 @@ export function sha256File(path: string): string;
 - `PageTimings` を export
 - `SynthesizeChapterOptions` に `fingerprint: string` を追加し、timings 書き込み時に含める
 - `ttsTextSplitMethod` をリクエストの `text_split_method` に、`audioChannels` を ffmpeg のチャンネル数に使用
+- `sentenceCacheKey(profileHash, text, config)` に変更し、`audioSampleRate` と `audioChannels` を含める（音声形式の変更で文キャッシュも無効化）
 
 ### 5.5 `server.ts`
 
@@ -211,7 +211,7 @@ export function sha256File(path: string): string;
 - `tests/cli.test.ts`
   - 画像: サイドカー一致で再利用（mtime 不変）、fp 不一致で再描画（mtime 変化）、サイドカー欠落で再描画
   - OCR: fp 一致でフェイクエンジン呼び出しなし、不一致・旧キャッシュで再呼び出し、ダイジェスト変更で再呼び出し、`--force` で再呼び出し
-  - テキスト: OCR キャッシュ変更後に `ensureTextPage` が `text.json` を再構築し、音声/timings を削除する
+  - テキスト: OCR テキストが変わると `textFingerprint` が変わり、`ensureTextPage` が `text.json` を再構築して音声/timings を削除する（同一入力の再OCRでも出力変化を検知）
   - 音声: timings の fp 一致で再利用、不一致・欠落で再合成（フェイクTTS）、`synthesizeChapter` が fp を書き込む
   - `prepare` の URL に `?v=` が付く
   - `ensurePagesInfo` が PDF 変更・解析設定変更・`analysisFingerprint` 欠落で再解析する

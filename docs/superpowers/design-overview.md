@@ -137,7 +137,7 @@ gzip 圧縮した JSON。
 | パス | 内容 |
 |---|---|
 | `audio/chapter_<pageNo>.mp3` | ページ音声（Range 配信） |
-| `tts_cache/<key>.mp3`, `<key>.asm.wav` | 文単位 TTS キャッシュ。`key = SHA-256("gpt_sovits|" + VoiceProfile.hash + "|" + ttsText)` |
+| `tts_cache/<key>.mp3`, `<key>.asm.wav` | 文単位 TTS キャッシュ。`key = SHA-256("gpt_sovits|" + VoiceProfile.hash + "|" + audioSampleRate + "|" + audioChannels + "|" + ttsText)`（計画: 形式を含むキーへ変更） |
 | `tmp/p####.jpg` | 非見開きページ画像 |
 | `tmp/p####_right.jpg` / `_left.jpg` | 見開き半分画像（読み順は `writingDirection` で解決） |
 | `tmp/model-compare/` | 過去のモデル比較用。ページ成果物ではない |
@@ -211,6 +211,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 - `audioChannels` / `ttsTextSplitMethod` を設定化し `audioFp` に含める
 - GC はページ成果物のパターンに限定（`model-compare/`・`chapter_0`・silence・concat を保護）
 - Ollama のモデルダイジェストを `ocrFp` に含める
+- `textFp` は OCR の入力ではなく **OCR テキストの内容**をハッシュする（同一入力の再OCRでも出力変化を検知）
 
 実装は未着手。
 
