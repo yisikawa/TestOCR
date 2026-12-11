@@ -88,9 +88,12 @@ ollama list   # glm-ocr があることを確認
 `tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
 - `GET /api/book` — 本の `title` と `totalPages`
-- `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences }` を返す
+- `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences, images }` を返す
+  - `images` — ページ半分の画像 URL（`part` 0/1。非見開きは1件）
+  - `sentences[].part` — その文を読み上げている半分（算出できない場合は省略）
+- `GET /api/pages/<pageNo>/image/<part>` — ページ半分の JPEG（part は 0 または 1）
 
-プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
+プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページ画像を大きく表示し、読み上げ中の半分に切り替わります。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
 
 ## コマンド
 

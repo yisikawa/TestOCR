@@ -14,7 +14,9 @@
     .topbar { display: flex; align-items: flex-start; gap: .5rem; }
     h1 { flex: 1; margin: .25rem 0; font-size: 1.5625rem; line-height: 1.4; overflow-wrap: anywhere; }
     #progress { color: #9ca3af; }
-    #sentence { min-height: 3em; margin: .75rem 0; padding: .75rem; border-radius: .5rem; background: #1f2937; line-height: 1.6; }
+    #pageImage { display: block; width: 100%; max-height: 55vh; object-fit: contain; margin: .5rem 0; border-radius: .5rem; background: #0b1220; }
+    #pageImage[hidden] { display: none !important; }
+    #sentence { min-height: 2.4em; margin: .5rem 0; padding: .6rem; border-radius: .5rem; background: #1f2937; line-height: 1.5; font-size: .95rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
     input[type=number] { width: 6rem; }
   </style>
 </head>
@@ -23,6 +25,7 @@
     <h1 id="title">読み込み中…</h1>
   </div>
   <p id="progress"></p>
+  <img id="pageImage" alt="ページ" hidden>
   <p id="sentence" aria-live="polite"></p>
   <div>
     <button id="prev">前へ</button><button id="play">再生</button><button id="next">次へ</button>
@@ -35,8 +38,24 @@
   <script>
     const audio = document.getElementById("audio"), title = document.getElementById("title"), progress = document.getElementById("progress"),
       sentence = document.getElementById("sentence"), pageInput = document.getElementById("pageInput"),
+      pageImage = document.getElementById("pageImage"),
       prevButton = document.getElementById("prev"), nextButton = document.getElementById("next");
     let book = null, totalPages = 0, current = 1, loadedPage = 1, currentSentences = [], lastSavedSecond = -1, prepareToken = 0, preparing = false;
+    let currentImages = [], shownPart = -1;
+    function setPageImage(part) {
+      const image = currentImages.find((candidate) => candidate.part === part) ?? currentImages[0];
+      if (!image) {
+        pageImage.hidden = true;
+        pageImage.removeAttribute("src");
+        shownPart = -1;
+        return;
+      }
+      if (shownPart !== image.part) {
+        shownPart = image.part;
+        pageImage.src = image.url;
+      }
+      pageImage.hidden = false;
+    }
     function displayText(text) {
       const lines = (text.match(/\r?\n/g) || []).length;
       return lines > text.length * 0.3 ? text.replace(/\r?\n+/g, "") : text.replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
@@ -76,6 +95,15 @@
         const prepared = await response.json();
         if (token !== prepareToken) return;
         currentSentences = prepared.sentences || [];
+        currentImages = Array.isArray(prepared.images) ? prepared.images : [];
+        shownPart = -1;
+        for (const image of currentImages) { const preload = new Image(); preload.src = image.url; }
+        if (currentImages.length > 0) {
+          setPageImage(currentSentences[0]?.part ?? currentImages[0].part);
+        } else {
+          pageImage.hidden = true;
+          pageImage.removeAttribute("src");
+        }
         sentence.textContent = displayText(currentSentences[0]?.text ?? "");
         updateMediaSession();
         audio.onloadedmetadata = () => {
@@ -121,13 +149,17 @@
       navigator.mediaSession.setActionHandler("seekbackward", () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
       navigator.mediaSession.setActionHandler("seekforward", () => { audio.currentTime += 15; });
     }
+    pageImage.onerror = () => { pageImage.hidden = true; };
     audio.addEventListener("pause", save);
     audio.addEventListener("timeupdate", () => {
       const second = Math.floor(audio.currentTime);
       if (second % 10 === 0 && second !== lastSavedSecond) { lastSavedSecond = second; save(); }
       const ms = audio.currentTime * 1000;
       const item = currentSentences.find((candidate) => ms >= candidate.startMs && ms < candidate.endMs);
-      if (item) sentence.textContent = displayText(item.text);
+      if (item) {
+        sentence.textContent = displayText(item.text);
+        if (typeof item.part === "number" && item.part !== shownPart) setPageImage(item.part);
+      }
     });
     window.addEventListener("pagehide", save);
     audio.addEventListener("ended", () => { if (!preparing && loadedPage < totalPages) prepareAndPlay(loadedPage + 1, 0, true); });
