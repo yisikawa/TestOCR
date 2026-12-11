@@ -105,33 +105,35 @@ export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number,
   return { pageNo, text, sentences: buildSentences(text, language) };
 }
 
+export function imagePathsForPage(dir: string, info: PdfInfo, pageNo: number): string[] | null {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) return null;
+  if (!page.isSpread) return [join(dir, "tmp", `p${pad(pageNo)}.jpg`)];
+  const first = info.writingDirection === "horizontal" ? "left" : "right";
+  const second = first === "left" ? "right" : "left";
+  return [join(dir, "tmp", `p${pad(pageNo)}_${first}.jpg`), join(dir, "tmp", `p${pad(pageNo)}_${second}.jpg`)];
+}
+
 export async function ensurePageImages(
   config: M0Config,
   dir: string,
   info: PdfInfo,
   pageNo: number,
 ): Promise<string[]> {
-  const page = info.pages.find((item) => item.pageNo === pageNo);
-  if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
-  const tmp = join(dir, "tmp");
-  if (!page.isSpread) {
-    const out = join(tmp, `p${pad(pageNo)}.jpg`);
+  const paths = imagePathsForPage(dir, info, pageNo);
+  if (!paths) throw new Error(`page not found in pages.json: ${pageNo}`);
+  if (paths.length === 1) {
+    const out = paths[0]!;
     if (!existsSync(out)) {
       await renderPageJpeg(join(dir, "source.pdf"), pageNo, out, config.ocrDpi, config.ocrJpegQuality);
     }
-    return [out];
+    return paths;
   }
-  const first = info.writingDirection === "horizontal" ? "left" : "right";
-  const second = first === "left" ? "right" : "left";
-  const paths = [
-    join(tmp, `p${pad(pageNo)}_${first}.jpg`),
-    join(tmp, `p${pad(pageNo)}_${second}.jpg`),
-  ];
   if (!paths.every((path) => existsSync(path))) {
     await renderSpreadHalves(
       join(dir, "source.pdf"),
       pageNo,
-      tmp,
+      join(dir, "tmp"),
       config.ocrDpi,
       info.writingDirection === "horizontal" ? "left-to-right" : "right-to-left",
       config.ocrJpegQuality,
@@ -180,15 +182,9 @@ export function assignSentenceParts(
 }
 
 function resolvePageImage(dir: string, info: PdfInfo, pageNo: number, part: number): string | null {
-  const page = info.pages.find((item) => item.pageNo === pageNo);
-  if (!page) return null;
-  if (page.isSpread) {
-    if (part !== 0 && part !== 1) return null;
-    const first = info.writingDirection === "horizontal" ? "left" : "right";
-    const second = first === "left" ? "right" : "left";
-    return join(dir, "tmp", `p${pad(pageNo)}_${part === 0 ? first : second}.jpg`);
-  }
-  return part === 0 ? join(dir, "tmp", `p${pad(pageNo)}.jpg`) : null;
+  const paths = imagePathsForPage(dir, info, pageNo);
+  if (!paths || !Number.isInteger(part) || part < 0 || part >= paths.length) return null;
+  return paths[part]!;
 }
 
 async function textPageFor(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {

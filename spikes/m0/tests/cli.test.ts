@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, imagePathsForPage, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -138,6 +138,48 @@ describe("buildTextPageFromOcr", () => {
     const page = buildTextPageFromOcr(dir, info, 1, "ja");
     expect(page.text).toBe("現在の本文です。");
     expect(page.text).not.toContain("古い");
+  });
+});
+
+describe("imagePathsForPage", () => {
+  it("returns one path for a non-spread page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-paths-single-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const info = await analyzePdf(path, loadConfig({ M0_OCR_DPI: "72" }));
+    expect(imagePathsForPage(dir, info, 1)).toEqual([join(dir, "tmp", "p0001.jpg")]);
+  });
+
+  it("returns right then left for a vertical spread", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-paths-vertical-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path, 1, [842, 595]);
+    const info = await analyzePdf(path, loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "vertical" }));
+    expect(info.pages[0]?.isSpread).toBe(true);
+    expect(imagePathsForPage(dir, info, 1)).toEqual([
+      join(dir, "tmp", "p0001_right.jpg"),
+      join(dir, "tmp", "p0001_left.jpg"),
+    ]);
+  });
+
+  it("returns left then right for a horizontal spread", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-paths-horizontal-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path, 1, [842, 595]);
+    const info = await analyzePdf(path, loadConfig({ M0_OCR_DPI: "72", M0_WRITING_DIRECTION: "horizontal" }));
+    expect(info.pages[0]?.isSpread).toBe(true);
+    expect(imagePathsForPage(dir, info, 1)).toEqual([
+      join(dir, "tmp", "p0001_left.jpg"),
+      join(dir, "tmp", "p0001_right.jpg"),
+    ]);
+  });
+
+  it("returns null for an unknown page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-paths-missing-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const info = await analyzePdf(path, loadConfig({ M0_OCR_DPI: "72" }));
+    expect(imagePathsForPage(dir, info, 2)).toBeNull();
   });
 });
 
