@@ -29,6 +29,8 @@ Google Drive
                                 └─ Caddy HTTPS :3001 → iPhone プレイヤー
 ```
 
+> **計画中（未実装）:** Caddy を廃止し、Fastify が mkcert 証明書（`M0_TLS_CERT` / `M0_TLS_KEY`）で `0.0.0.0:3001` を直接 HTTPS 配信する。公開 URL は `https://192.168.111.11:3001/` のまま変えない。
+
 ### CLI コマンド
 
 | コマンド | 役割 |
@@ -71,6 +73,7 @@ Google Drive
 | `audioSampleRate` | `M0_AUDIO_SAMPLE_RATE` | `24000` |
 
 **削除済み（現行に存在しない）**: `M0_DOCAI_*`、`GOOGLE_APPLICATION_CREDENTIALS`、`textLayerMinChars`（旧 `M0_TEXT_LAYER_MIN_CHARS`）、LLM 整形用 `ollamaModel` / `ollamaTimeoutMs`。
+**計画中（未実装）の追加設定**: `M0_TLS_CERT` / `M0_TLS_KEY`（mkcert 証明書。両方設定時は HTTPS、未設定時は従来どおり HTTP 127.0.0.1:8001）、`M0_SERVE_HOST`（HTTPS 時のバインド先。既定 `0.0.0.0`）。
 **旧 v2（Git 履歴）の製品設定（未実装）**: `ocr_engine`、`spread_split`、`force_ocr`、`remove_ruby`、`remove_furigana_parens`、`remove_headers_footers`、`skip_toc_tts`、`chapter_fallback_chars_*`、`user_dictionary`、`audio_channels`、`tts_text_split_method`（`cut5` 固定）、`tts_retry_attempts`（3 固定）、キャッシュ容量・ディスク・ジョブ履歴系。
 
 ## 4. データ形式（現行）
@@ -143,7 +146,8 @@ gzip 圧縮した JSON。
 
 ## 5. HTTP API（現行）
 
-Fastify は `127.0.0.1:8001` にバインド。Caddy が `https://192.168.111.11:3001` で LAN に公開する。
+現行: Fastify は `127.0.0.1:8001` にバインドし、Caddy が `https://192.168.111.11:3001` で LAN に公開する。
+計画（未実装）: Caddy を廃止し、Fastify が mkcert 証明書で直接 `0.0.0.0:3001` を HTTPS 配信する（公開 URL は不変）。
 
 | メソッド/パス | 役割 |
 |---|---|
@@ -245,11 +249,12 @@ Fastify は `127.0.0.1:8001` にバインド。Caddy が `https://192.168.111.11
 | D2 | glm-ocr の位置づけ | ローカル OCR の主力 | 製品採用 / M0 限定 | 製品採用（ローカル・実績あり） |
 | D3 | OCR 生データの保持 | 派生キャッシュとして扱う | 保持保証 / 破棄可能 | 破棄可能（fingerprint 不一致で削除） |
 | D4 | LAN 公開の認証 | 認証なし（Caddy で LAN 公開） | M0 は省略と明記 / 認証を追加 | M0 は「LAN 信頼」と明記し、M1 で認証。README に警告を記載 |
-| D5 | TLS | mkcert の既存証明書（`smart_speaker_ts`） | mkcert / Caddy internal CA | mkcert を正式採用し、iPhone の信頼手順を一本化 |
+| D5 | TLS / 公開経路 | mkcert の既存証明書 + Caddy（LAN 3001） | **決定（2026-12-11）: mkcert を正式採用し、Caddy を廃止して Fastify が直接 HTTPS 配信（未実装）** | 実装待ち |
 | D6 | 旧 Document AI キャッシュの扱い | 実データ page 1 に残存 | 自動無効化 / 手動削除 | CINV 実装で自動無効化（暫定は手動削除可） |
 
 ## 11. 既知の残課題
 
+- Caddy 廃止と Fastify 直接 HTTPS 化（`M0_TLS_CERT` / `M0_TLS_KEY`、公開 URL は 3001 のまま）は未実装
 - page 1 の旧 Document AI テキスト・音声が配信される（CINV で解消予定）
 - 修正前レンダラーの `tmp` 画像が残る可能性（CINV の `RENDER_VERSION` で解消予定）
 - `settings.json` の残骸、README の manifest 記述・「全ページ一括処理なし」記述のずれ
