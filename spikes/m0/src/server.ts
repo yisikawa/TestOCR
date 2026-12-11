@@ -14,21 +14,12 @@ const PageSchema = Type.Object({
 });
 const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number() });
 const ErrorSchema = Type.Object({ error: Type.String() });
-const SettingsSchema = Type.Object({ ollamaModel: Type.String() });
-const ModelsSchema = Type.Object({ models: Type.Array(Type.String()) });
-
-export interface ServerSettings {
-  getOllamaModel(): string;
-  setOllamaModel(model: string): Promise<void> | void;
-  listOllamaModels(): Promise<string[]>;
-}
 
 export interface BuildServerOptions {
   audioDir: string;
   title: string;
   totalPages: number;
   preparePage: (pageNo: number) => Promise<PlayerPage>;
-  settings: ServerSettings;
 }
 
 export function buildServer(options: BuildServerOptions) {
@@ -41,26 +32,6 @@ export function buildServer(options: BuildServerOptions) {
     app.get("/health", async () => ({ status: "ok" }));
     app.get("/api/openapi.json", async () => app.swagger());
     app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => ({ title: options.title, totalPages: options.totalPages }));
-    app.get("/api/settings", { schema: { response: { 200: SettingsSchema } } }, async () => ({ ollamaModel: options.settings.getOllamaModel() }));
-    app.post("/api/settings", {
-      schema: {
-        body: Type.Object({ ollamaModel: Type.String({ minLength: 1, maxLength: 200 }) }),
-        response: { 200: SettingsSchema, 400: ErrorSchema },
-      },
-    }, async (request, reply) => {
-      const { ollamaModel } = request.body as { ollamaModel: string };
-      const model = ollamaModel.trim();
-      if (!model) return reply.code(400).send({ error: "invalid ollamaModel" });
-      await options.settings.setOllamaModel(model);
-      return { ollamaModel: options.settings.getOllamaModel() };
-    });
-    app.get("/api/models", { schema: { response: { 200: ModelsSchema, 502: ErrorSchema } } }, async (_request, reply) => {
-      try {
-        return { models: await options.settings.listOllamaModels() };
-      } catch (error) {
-        return reply.code(502).send({ error: error instanceof Error ? error.message : "failed to list Ollama models" });
-      }
-    });
     app.post("/api/pages/:page/prepare", {
       schema: { response: { 200: PageSchema, 400: ErrorSchema, 404: ErrorSchema } },
     }, async (request, reply) => {

@@ -10,8 +10,6 @@ import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
-import { listOllamaModels } from "./llm.js";
-import { loadSettings, saveSettings } from "./settings.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerPage } from "./server.js";
 
@@ -203,9 +201,6 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number): Promise<v
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
-  const settingsPath = join(dir, "settings.json");
-  const settings = await loadSettings(settingsPath, config.ollamaModel);
-  const runtimeConfig = { ...config, ollamaModel: settings.ollamaModel };
   let state = await loadTextState(dir, info);
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
@@ -221,7 +216,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
     }
     if (!page) {
-      page = await textPageFor(runtimeConfig, dir, info, pageNo, lang);
+      page = await textPageFor(config, dir, info, pageNo, lang);
       state = upsertTextPage(state, page);
       await saveTextState(dir, state);
     }
@@ -248,17 +243,9 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     title: state.title,
     totalPages: state.totalPages,
     preparePage,
-    settings: {
-      getOllamaModel: () => runtimeConfig.ollamaModel,
-      setOllamaModel: async (model: string) => {
-        await saveSettings(settingsPath, { ollamaModel: model });
-        runtimeConfig.ollamaModel = model;
-      },
-      listOllamaModels: () => listOllamaModels(runtimeConfig),
-    },
   });
   await app.listen({ host: "127.0.0.1", port });
-  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages} ollamaModel=${runtimeConfig.ollamaModel}`);
+  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages}`);
 }
 
 async function main(): Promise<void> {
