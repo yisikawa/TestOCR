@@ -53,4 +53,22 @@ describe("loadConfig", () => {
     expect(config.ocrNumCtx).toBe(8192);
     expect(config.ocrTimeoutMs).toBe(120_000);
   });
+
+  it("defaults TLS to disabled and the serve host to 0.0.0.0", () => {
+    const config = loadConfig({});
+    expect(config.tlsCertPath).toBe("");
+    expect(config.tlsKeyPath).toBe("");
+    expect(config.serveHost).toBe("0.0.0.0");
+  });
+
+  it("reads TLS env overrides", () => {
+    const config = loadConfig({
+      M0_TLS_CERT: "D:/certs/server.crt",
+      M0_TLS_KEY: "D:/certs/server.key",
+      M0_SERVE_HOST: "192.168.111.11",
+    });
+    expect(config.tlsCertPath).toBe("D:/certs/server.crt");
+    expect(config.tlsKeyPath).toBe("D:/certs/server.key");
+    expect(config.serveHost).toBe("192.168.111.11");
+  });
 });

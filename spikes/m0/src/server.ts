@@ -1,6 +1,6 @@
 import { createReadStream, statSync } from "node:fs";
 import { join } from "node:path";
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import { Type } from "@sinclair/typebox";
@@ -32,10 +32,16 @@ export interface BuildServerOptions {
   totalPages: number;
   resolvePageImage: (pageNo: number, part: number) => string | null;
   preparePage: (pageNo: number) => Promise<PlayerPage>;
+  https?: { key: string; cert: string };
 }
 
 export function buildServer(options: BuildServerOptions) {
-  const app = Fastify({ logger: false });
+  // Fastify's typings model HTTP and HTTPS as separate instance types, so a
+  // conditional construction yields an uncallable union. The runtime route API
+  // is identical; pin the common FastifyInstance type here.
+  const app: FastifyInstance = options.https
+    ? (Fastify({ logger: false, https: options.https }) as unknown as FastifyInstance)
+    : Fastify({ logger: false });
   void app.register(swagger, { openapi: { info: { title: "M0 Player", version: "0.0.1" } } });
   void app.register(fastifyStatic, { root: join(import.meta.dirname, "player"), prefix: "/" });
   // Routes are added in after() so the swagger onRoute hook is installed first and the

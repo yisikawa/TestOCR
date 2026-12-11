@@ -357,15 +357,24 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     return run;
   }
 
+  let https: { key: string; cert: string } | undefined;
+  if (config.tlsCertPath || config.tlsKeyPath) {
+    if (!config.tlsCertPath || !config.tlsKeyPath) throw new Error("M0_TLS_CERT と M0_TLS_KEY は両方設定してください");
+    if (!existsSync(config.tlsCertPath)) throw new Error(`TLS 証明書が見つかりません: ${config.tlsCertPath}`);
+    if (!existsSync(config.tlsKeyPath)) throw new Error(`TLS 秘密鍵が見つかりません: ${config.tlsKeyPath}`);
+    https = { key: readFileSync(config.tlsKeyPath, "utf8"), cert: readFileSync(config.tlsCertPath, "utf8") };
+  }
+  const host = https ? config.serveHost : "127.0.0.1";
   const app = buildServer({
     audioDir: join(dir, "audio"),
     title: state.title,
     totalPages: state.totalPages,
     resolvePageImage: (pageNo, part) => resolvePageImage(dir, info, pageNo, part),
     preparePage,
+    https,
   });
-  await app.listen({ host: "127.0.0.1", port });
-  console.log(`listening on http://127.0.0.1:${port} title=${state.title} totalPages=${state.totalPages}`);
+  await app.listen({ host, port });
+  console.log(`listening on ${https ? "https" : "http"}://${host}:${port} title=${state.title} totalPages=${state.totalPages}`);
 }
 
 async function main(): Promise<void> {

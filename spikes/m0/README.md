@@ -9,7 +9,7 @@
 - ffmpeg / ffprobe
 - GPT-SoVITS v2 の API サーバー（既定 `http://127.0.0.1:9880`）
 - Ollama（既定 `http://127.0.0.1:11434`、OCR モデル `glm-ocr`）
-- Caddy 2.x（HTTPS 配信。実測 `v2.11.9`）
+- mkcert のリーフ証明書（HTTPS 配信。Fastify が直接読み込む）
 - mkcert の開発 CA を信頼済みの iPhone（証明書プロファイルの追加インストールは不要）
 
 ## セットアップ
@@ -58,9 +58,9 @@ npx tsx src/cli.ts tts --slug m0-book --page 9
 npx tsx src/cli.ts serve --slug m0-book --port 8001
 ```
 
-> `text` / `tts` は指定した 1 ページだけを処理する手動コマンドです。`serve` はプレイヤーから要求されたページをその場で OCR・音声化するため、通常は `serve` だけでも再生できます。全ページを一括処理するコマンドはありません。
+> `text` / `tts` は指定した 1 ページだけを処理する手動コマンドです。`serve` はプレイヤーから要求されたページをその場で OCR・音声化するため、通常は `serve` だけでも再生できます。`ocr` は `--pages` 省略で全ページを処理します（`text` / `tts` は1ページずつ）。
 
-> ポート 8000 は別プロセスが使用中のため、M0 では `8001` を使います（Caddy の `reverse_proxy` も `127.0.0.1:8001` を指します）。
+> ローカル HTTP は 8001、LAN 向け HTTPS は 3001 を使います（HTTPS は Fastify が mkcert 証明書で直接配信します）。
 
 ### OCR と文分割（ローカル Ollama）
 
@@ -105,49 +105,41 @@ npm run build   # 型検査（tsc --noEmit）
 npx tsx src/cli.ts doctor   # 外部ツール・Ollama（glm-ocr）・GPT-SoVITS の疎通確認
 ```
 
-## HTTPS 配信（Caddy + mkcert）
+## HTTPS 配信（Fastify + mkcert）
 
-M0 プレイヤーは LAN 上で HTTPS 配信し、iPhone の Safari から開きます。リポジトリルートの `Caddyfile` は既存の mkcert リーフ証明書を明示指定します。
+M0 プレイヤーは LAN 上で HTTPS 配信し、iPhone の Safari から開きます。Fastify が mkcert のリーフ証明書を直接読み込み、3001 番ポートで待ち受けます（Caddy は不要）。
 
 - 証明書: `D:/LLMProjects/smart_speaker_ts/certs/server.crt`
 - 秘密鍵: `D:/LLMProjects/smart_speaker_ts/certs/server.key`（このリポジトリの外。コミットしない）
 - SAN: `DNS:localhost, DNS:DELL-10PRO, IP:127.0.0.1, IP:::1, IP:192.168.111.11`
 - 発行者: mkcert development CA、有効期限: 2029-02-24
+- 環境変数: `M0_TLS_CERT` / `M0_TLS_KEY`（両方設定で HTTPS、未設定で HTTP `127.0.0.1:8001`）、`M0_SERVE_HOST`（HTTPS 時のバインド先。既定 `0.0.0.0`）
 
-iPhone は mkcert の開発 CA を信頼済みのため、Caddy の内部 CA やルート証明書プロファイルのインストールは不要です。
+iPhone は mkcert の開発 CA を信頼済みのため、追加の CA インストールは不要です。
 
 ### 1. ファイアウォール（管理者 PowerShell で手動実行）
 
 TCP 3001 を LAN サブネットからのみ許可します。このリポジトリの自動化では実行していません。
 
 ```powershell
-New-NetFirewallRule -DisplayName "M0 Caddy HTTPS" -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress 192.168.111.0/24 -Action Allow -Profile Any
+New-NetFirewallRule -DisplayName "M0 Player HTTPS" -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress 192.168.111.0/24 -Action Allow -Profile Any
 ```
 
-### 2. プレイヤーと Caddy の起動
-
-PowerShell 1（リポジトリルートから）:
+### 2. プレイヤーの起動（HTTPS）
 
 ```powershell
 cd spikes/m0
-npx tsx src/cli.ts serve --slug m0-book --port 8001
+$env:M0_TLS_CERT = "D:/LLMProjects/smart_speaker_ts/certs/server.crt"
+$env:M0_TLS_KEY  = "D:/LLMProjects/smart_speaker_ts/certs/server.key"
+$env:M0_SERVE_HOST = "0.0.0.0"
+npx tsx src/cli.ts serve --slug m0-book --port 3001
 ```
 
-PowerShell 2（リポジトリルートから）:
-
-```powershell
-caddy run --config Caddyfile --adapter caddyfile
-```
-
-起動前に設定だけを検証する場合:
-
-```powershell
-caddy validate --config Caddyfile --adapter caddyfile
-```
+リポジトリルートの `start.bat` を使う場合は、この設定と起動をまとめて行います（Caddy の起動は不要）。
 
 ### 3. 動作確認と iPhone への追加
 
-PC または iPhone の Safari で `https://192.168.111.11:3001/health` を開き、`{"status":"ok"}` が返ることを確認します。続いて `https://192.168.111.11:3001/` を開き、共有 → 「ホーム画面に追加」でホーム画面に追加します（M0 には manifest / service worker はありません）。
+PC または iPhone の Safari で `https://192.168.111.11:3001/health` を開き、`{"status":"ok"}` が返ることを確認します。続いて `https://192.168.111.11:3001/` を開き、共有 → 「ホーム画面に追加」でホーム画面に追加します（manifest は追加済み。サービスワーカーは未実装）。
 
 ## 構成
 

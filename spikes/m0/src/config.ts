@@ -11,6 +11,9 @@ export interface M0Config {
   ocrJpegQuality: number;
   spreadThreshold: number;
   writingDirection: WritingDirectionSetting;
+  tlsCertPath: string;
+  tlsKeyPath: string;
+  serveHost: string;
   ollamaEndpoint: string;
   ocrModel: string;
   ocrNumCtx: number;
@@ -51,6 +54,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     ocrJpegQuality: numberEnv(env.M0_OCR_JPEG_QUALITY, 90),
     spreadThreshold: numberEnv(env.M0_SPREAD_THRESHOLD, 1.15),
     writingDirection: writingDirectionEnv(env.M0_WRITING_DIRECTION),
+    tlsCertPath: env.M0_TLS_CERT ?? "",
+    tlsKeyPath: env.M0_TLS_KEY ?? "",
+    serveHost: env.M0_SERVE_HOST ?? "0.0.0.0",
     ollamaEndpoint: env.M0_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434",
     ocrModel: env.M0_OCR_MODEL ?? "glm-ocr",
     ocrNumCtx: numberEnv(env.M0_OCR_NUM_CTX, 16384),
