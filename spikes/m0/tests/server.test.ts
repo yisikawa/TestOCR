@@ -33,6 +33,7 @@ describe("server", () => {
     expect(prepared).toEqual([1]);
     expect((await app.inject({ method: "GET", url: "/api/chapters" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/settings" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/settings", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/models" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/openapi.json" })).statusCode).toBe(200);
     const range = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=0-99" } });

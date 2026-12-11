@@ -32,6 +32,7 @@ describe("loadConfig", () => {
   it("reads and validates the writing direction", () => {
     expect(loadConfig({ M0_WRITING_DIRECTION: "vertical" }).writingDirection).toBe("vertical");
     expect(loadConfig({ M0_WRITING_DIRECTION: "horizontal" }).writingDirection).toBe("horizontal");
+    expect(loadConfig({ M0_WRITING_DIRECTION: " vertical " }).writingDirection).toBe("vertical");
     expect(() => loadConfig({ M0_WRITING_DIRECTION: "sideways" })).toThrow();
   });
 

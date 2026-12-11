@@ -37,7 +37,7 @@ export async function runDoctor(
     }
   }
   try {
-    const response = await fetchImpl(`${config.ollamaEndpoint.replace(/\/+$/, "")}/api/tags`);
+    const response = await fetchImpl(`${config.ollamaEndpoint.replace(/\/+$/, "")}/api/tags`, { signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = (await response.json()) as { models?: Array<{ name?: string }> };
     const names = (payload.models ?? [])

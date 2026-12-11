@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
+import type { M0Config } from "./config.js";
 
 export interface OcrResult {
   text: string;
@@ -58,6 +59,15 @@ export class GlmOcrEngine implements OcrEngine {
     this.timeoutMs = options.timeoutMs ?? 300_000;
     this.sleeper = options.sleeper ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  static fromConfig(config: M0Config): GlmOcrEngine {
+    return new GlmOcrEngine({
+      endpoint: config.ollamaEndpoint,
+      model: config.ocrModel,
+      numCtx: config.ocrNumCtx,
+      timeoutMs: config.ocrTimeoutMs,
+    });
   }
 
   async recognize(imagePath: string): Promise<OcrResult> {

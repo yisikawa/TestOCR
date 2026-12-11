@@ -41,12 +41,7 @@ export async function ensurePageOcr(
   info: PdfInfo,
   pageNo: number,
   force: boolean,
-  engine: OcrEngine = new GlmOcrEngine({
-    endpoint: config.ollamaEndpoint,
-    model: config.ocrModel,
-    numCtx: config.ocrNumCtx,
-    timeoutMs: config.ocrTimeoutMs,
-  }),
+  engine: OcrEngine = GlmOcrEngine.fromConfig(config),
 ): Promise<void> {
   const page = info.pages.find((item) => item.pageNo === pageNo);
   if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
@@ -54,7 +49,11 @@ export async function ensurePageOcr(
   const missing = Array.from({ length: partCount }, (_, part) => part).filter((part) => {
     const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
     if (!existsSync(out) || force) return true;
-    return loadOcrResult(out).engine !== engine.name;
+    try {
+      return loadOcrResult(out).engine !== engine.name;
+    } catch {
+      return true;
+    }
   });
   if (missing.length === 0) return;
   const images: RenderedImage[] = page.isSpread
@@ -73,10 +72,31 @@ export async function ensurePageOcr(
   }
 }
 
+export async function ocrPages(
+  config: M0Config,
+  dir: string,
+  info: PdfInfo,
+  pageNos: number[],
+  force: boolean,
+  engine: OcrEngine = GlmOcrEngine.fromConfig(config),
+): Promise<{ failed: number }> {
+  let failed = 0;
+  for (const pageNo of pageNos) {
+    try {
+      await ensurePageOcr(config, dir, info, pageNo, force, engine);
+    } catch (error) {
+      failed += 1;
+      console.error(`ocr p${pageNo} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { failed };
+}
+
 export function buildTextPageFromOcr(dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): TextPage {
   const page = info.pages.find((item) => item.pageNo === pageNo);
   if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
-  const parts = [0, 1].filter((part) => existsSync(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)));
+  const parts = Array.from({ length: page.isSpread ? 2 : 1 }, (_, part) => part)
+    .filter((part) => existsSync(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)));
   const texts = parts
     .map((part) => loadOcrResult(join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`)).text.trim())
     .filter(Boolean);
@@ -157,15 +177,8 @@ async function cmdOcr(config: M0Config, slug: string, pagesText: string | undefi
   const dir = bookDir(config, slug);
   const info = await readJson<PdfInfo>(join(dir, "pages.json"));
   const selected = pagesText ? parsePages(pagesText) : info.pages.map((page) => page.pageNo);
-  const engine = new GlmOcrEngine({
-    endpoint: config.ollamaEndpoint,
-    model: config.ocrModel,
-    numCtx: config.ocrNumCtx,
-    timeoutMs: config.ocrTimeoutMs,
-  });
-  for (const pageNo of selected) {
-    await ensurePageOcr(config, dir, info, pageNo, force, engine);
-  }
+  const { failed } = await ocrPages(config, dir, info, selected, force);
+  if (failed > 0) process.exitCode = 1;
 }
 
 async function cmdText(config: M0Config, slug: string, pageNo: number, lang: string): Promise<void> {

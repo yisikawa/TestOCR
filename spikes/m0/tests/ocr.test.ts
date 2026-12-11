@@ -19,7 +19,7 @@ async function startStub(handler: (requestCount: number, res: import("node:http"
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       count += 1;
-      requests.push(JSON.parse(raw) as Record<string, unknown>);
+      requests.push({ ...(JSON.parse(raw) as Record<string, unknown>), method: req.method, url: req.url });
       handler(count, res);
     });
   });
@@ -66,6 +66,8 @@ describe("ocr", () => {
         options: { num_ctx: 16384, temperature: 0 },
       });
       expect(stub.requests[0]?.images).toEqual([Buffer.from([1, 2, 3]).toString("base64")]);
+      expect(stub.requests[0]?.method).toBe("POST");
+      expect(stub.requests[0]?.url).toBe("/api/generate");
     } finally {
       await stub.close();
     }

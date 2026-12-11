@@ -34,7 +34,7 @@ New-Item -ItemType Directory -Force data/voices | Out-Null
 Copy-Item "D:/LLMProjects/smart_speaker_ts/assets/voices/ref_ja.wav" "data/voices/ref_ja.wav"
 ```
 
-`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私の声でアシスタントです。今日も元気に頑張りましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
+`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
 
 ## M0 ワークフロー
 
@@ -52,7 +52,7 @@ npx tsx src/cli.ts doctor
 npx tsx src/cli.ts list --query "本のタイトル"
 npx tsx src/cli.ts fetch --path "Books/本.pdf" --slug m0-book
 npx tsx src/cli.ts analyze --slug m0-book
-npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --lang ja --force
+npx tsx src/cli.ts ocr --slug m0-book --pages 1-20 --force
 npx tsx src/cli.ts text --slug m0-book --page 9
 npx tsx src/cli.ts tts --slug m0-book --page 9
 npx tsx src/cli.ts serve --slug m0-book --port 8001
@@ -73,6 +73,8 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 - `M0_OCR_NUM_CTX` — コンテキスト長（既定 `16384`）
 - `M0_OCR_TIMEOUT_MS` — 1 リクエストあたりのタイムアウト（既定 `300000`）
 - `M0_WRITING_DIRECTION` — `auto` | `vertical` | `horizontal`（既定 `auto`）。見開きの分割順を決める組方向です。
+
+> **移行メモ**: 旧バージョンから更新した場合は、`pages.json` に `writingDirection` を追加するため `analyze` を再実行してください。`M0_OCR_MODEL` や `M0_WRITING_DIRECTION` を変更した場合は、OCR キャッシュのキーがエンジン名（`glm-ocr`）のみのため、`ocr --force` で再 OCR してください。
 
 ```powershell
 ollama pull glm-ocr

@@ -25,4 +25,20 @@ describe("runDoctor", () => {
     expect(checks.find((check) => check.name === "ocr-model")?.detail).toContain("glm-ocr");
     expect(checks.find((check) => check.name === "gpt-sovits")?.ok).toBe(false);
   });
+
+  it("reports ollama and ocr-model as NG when the tags request fails", async () => {
+    const config = loadConfig({ M0_OCR_MODEL: "glm-ocr" });
+    const checks = await runDoctor(
+      config,
+      async () => ({ stdout: "tool version", stderr: "" }),
+      async (input) => {
+        if (String(input).endsWith("/api/tags")) throw new Error("ollama down");
+        return { ok: true, status: 200 } as Response;
+      },
+    );
+    expect(checks.find((check) => check.name === "ollama")?.ok).toBe(false);
+    expect(checks.find((check) => check.name === "ocr-model")?.ok).toBe(false);
+    expect(checks.find((check) => check.name === "rclone")?.ok).toBe(true);
+    expect(checks.find((check) => check.name === "gpt-sovits")?.ok).toBe(true);
+  });
 });

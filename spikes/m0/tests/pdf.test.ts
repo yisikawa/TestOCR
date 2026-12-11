@@ -38,6 +38,15 @@ describe("pdf", () => {
     expect(readFileSync(halves[0]!.path).equals(readFileSync(halves[1]!.path))).toBe(false);
   });
 
+  it("renders spread halves left-to-right for horizontal writing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-pdf-ltr-"));
+    const path = join(dir, "spread.pdf");
+    await makeTextPdf(path, [842, 595]);
+    const halves = await renderSpreadHalves(path, 1, dir, 150, "left-to-right");
+    expect(halves).toHaveLength(2);
+    expect(halves[0]?.path).toContain("left");
+  });
+
   it("detects horizontal writing from a horizontal text layer", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-pdf-"));
     const path = join(dir, "horizontal.pdf");

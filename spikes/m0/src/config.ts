@@ -36,8 +36,9 @@ function numberEnv(value: string | undefined, fallback: number): number {
 }
 
 function writingDirectionEnv(value: string | undefined): WritingDirectionSetting {
-  if (value === undefined || value.trim() === "" || value === "auto") return "auto";
-  if (value === "vertical" || value === "horizontal") return value;
+  const trimmed = value?.trim();
+  if (trimmed === undefined || trimmed === "" || trimmed === "auto") return "auto";
+  if (trimmed === "vertical" || trimmed === "horizontal") return trimmed;
   throw new Error(`invalid writing direction: ${value}`);
 }
 

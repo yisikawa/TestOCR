@@ -1,19 +1,21 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
-import { describe, expect, it } from "vitest";
-import { buildTextPageFromOcr, ensurePageOcr, parsePages } from "../src/cli.js";
+import { describe, expect, it, vi } from "vitest";
+import { buildTextPageFromOcr, ensurePageOcr, ocrPages, parsePages } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
 
-async function makeImagePdf(path: string): Promise<void> {
+async function makeImagePdf(path: string, pageCount = 1): Promise<void> {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0GQAAAAASUVORK5CYII=", "base64");
   const pdf = await PDFDocument.create();
-  const page = pdf.addPage([595, 842]);
   const image = await pdf.embedPng(png);
-  page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+  for (let index = 0; index < pageCount; index += 1) {
+    const page = pdf.addPage([595, 842]);
+    page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+  }
   writeFileSync(path, await pdf.save());
 }
 
@@ -21,6 +23,15 @@ class CountingFakeEngine extends FakeOcrEngine {
   calls = 0;
   override async recognize(...args: Parameters<FakeOcrEngine["recognize"]>) {
     this.calls += 1;
+    return super.recognize(...args);
+  }
+}
+
+class FailFirstEngine extends FakeOcrEngine {
+  calls = 0;
+  override async recognize(...args: Parameters<FakeOcrEngine["recognize"]>) {
+    this.calls += 1;
+    if (this.calls === 1) throw new Error("ocr boom");
     return super.recognize(...args);
   }
 }
@@ -54,6 +65,44 @@ describe("ensurePageOcr", () => {
     await ensurePageOcr(config, dir, info, 1, true, engine);
     expect(engine.calls).toBe(2);
   });
+
+  it("re-OCRs when a cached result is unreadable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-corrupt-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    mkdirSync(join(dir, "ocr"), { recursive: true });
+    writeFileSync(join(dir, "ocr", "p0001_0.json.gz"), "not a gzip file");
+    const engine = new CountingFakeEngine("再取得した本文");
+
+    await ensurePageOcr(config, dir, info, 1, false, engine);
+
+    expect(engine.calls).toBe(1);
+    expect(loadOcrResult(join(dir, "ocr", "p0001_0.json.gz")).text).toBe("再取得した本文");
+  });
+});
+
+describe("ocrPages", () => {
+  it("continues after a page failure and reports the failed count", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-batch-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path, 2);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    expect(info.pageCount).toBe(2);
+    const engine = new FailFirstEngine("本文です");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await ocrPages(config, dir, info, [1, 2], false, engine);
+      expect(result).toEqual({ failed: 1 });
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(engine.calls).toBe(2);
+    expect(existsSync(join(dir, "ocr", "p0001_0.json.gz"))).toBe(false);
+    expect(loadOcrResult(join(dir, "ocr", "p0002_0.json.gz")).text).toBe("本文です");
+  });
 });
 
 describe("buildTextPageFromOcr", () => {
@@ -72,5 +121,22 @@ describe("buildTextPageFromOcr", () => {
     const page = buildTextPageFromOcr(dir, info, 1, "ja");
     expect(page.text).toBe("右ページ一文。右ページ二文。\n\n左ページ一文。");
     expect(page.sentences.map((sentence) => sentence.text)).toEqual(["右ページ一文。", "右ページ二文。", "左ページ一文。"]);
+  });
+
+  it("ignores a stale part cache on a non-spread page", () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-text-single-"));
+    saveOcrResult({ text: "現在の本文です。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_0.json.gz"));
+    saveOcrResult({ text: "古い本文です。", engine: "glm-ocr", imageWidth: 1, imageHeight: 1 }, join(dir, "ocr", "p0001_1.json.gz"));
+    const info: PdfInfo = {
+      path: join(dir, "source.pdf"),
+      title: "t",
+      pageCount: 1,
+      writingDirection: "vertical",
+      toc: [],
+      pages: [{ pageNo: 1, width: 100, height: 100, isSpread: false }],
+    };
+    const page = buildTextPageFromOcr(dir, info, 1, "ja");
+    expect(page.text).toBe("現在の本文です。");
+    expect(page.text).not.toContain("古い");
   });
 });
