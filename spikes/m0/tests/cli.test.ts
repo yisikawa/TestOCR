@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, imagePathsForPage, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -223,6 +223,24 @@ describe("ensurePageImages", () => {
     const images = await ensurePageImages(config, dir, info, 1);
     expect(images[0]).toContain("_left.jpg");
     expect(images[1]).toContain("_right.jpg");
+  });
+});
+
+describe("prepareImages", () => {
+  it("returns no images when rendering fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-img-fail-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    unlinkSync(path);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(prepareImages(config, dir, info, 1)).resolves.toEqual([]);
+      expect(warnSpy).toHaveBeenCalledOnce();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

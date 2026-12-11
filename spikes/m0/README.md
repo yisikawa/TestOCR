@@ -89,9 +89,11 @@ ollama list   # glm-ocr があることを確認
 
 - `GET /api/book` — 本の `title` と `totalPages`
 - `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences, images }` を返す
-  - `images` — ページ半分の画像 URL（`part` 0/1。非見開きは1件）
+  - `images` — ページ半分の画像 URL（`part` 0/1。非見開きは1件）。`part` 0 は読書順で先に読む側（縦書きは右半分、横書きは左半分）、`part` 1 はもう一方の半分です。非見開きページは `part` 0 のみです。
   - `sentences[].part` — その文を読み上げている半分（算出できない場合は省略）
 - `GET /api/pages/<pageNo>/image/<part>` — ページ半分の JPEG（part は 0 または 1）
+
+> **移行メモ（ページ画像）**: 見開き半分の修正前に描画された `tmp/p*.jpg` が残っている場合、右半分が 2 回表示されることがあります。`data/m0/<slug>/tmp/p*.jpg` を削除してから `serve` でそのページを開き、`prepare` に再描画させてください。
 
 プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページ画像を大きく表示し、読み上げ中の半分に切り替わります。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
 

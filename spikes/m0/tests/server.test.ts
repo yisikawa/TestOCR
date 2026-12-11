@@ -19,7 +19,11 @@ describe("server", () => {
       audioDir,
       title: "吾輩は猫である",
       totalPages: 10,
-      resolvePageImage: (pageNo, part) => (pageNo === 1 && part === 0 ? join(imageDir, "p1_0.jpg") : null),
+      resolvePageImage: (pageNo, part) => {
+        if (pageNo === 1 && part === 0) return join(imageDir, "p1_0.jpg");
+        if (pageNo === 2 && part === 0) return join(imageDir, "missing.jpg");
+        return null;
+      },
       preparePage: async (pageNo) => {
         prepared.push(pageNo);
         return {
@@ -57,10 +61,13 @@ describe("server", () => {
     const image = await app.inject({ method: "GET", url: "/api/pages/1/image/0" });
     expect(image.statusCode).toBe(200);
     expect(image.headers["content-type"]).toContain("image/jpeg");
+    expect(image.headers["cache-control"]).toBe("private, max-age=3600");
     expect(Buffer.compare(image.rawPayload, imageBytes)).toBe(0);
     expect((await app.inject({ method: "GET", url: "/api/pages/1/image/1" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/pages/1/image/2" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/pages/11/image/0" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/api/pages/abc/image/0" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/api/pages/2/image/0" })).statusCode).toBe(404);
 
     const range = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=0-99" } });
     expect(range.statusCode).toBe(206);

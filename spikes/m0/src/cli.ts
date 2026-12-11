@@ -11,7 +11,7 @@ import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type Rend
 import { GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
 import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type VoiceProfile } from "./tts.js";
-import { buildServer, type PlayerPage } from "./server.js";
+import { buildServer, type PlayerImage, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
   const pages = new Set<number>();
@@ -140,6 +140,21 @@ export async function ensurePageImages(
     );
   }
   return paths;
+}
+
+export async function prepareImages(
+  config: M0Config,
+  dir: string,
+  info: PdfInfo,
+  pageNo: number,
+): Promise<PlayerImage[]> {
+  try {
+    const imagePaths = await ensurePageImages(config, dir, info, pageNo);
+    return imagePaths.map((_path, part) => ({ part, url: `/api/pages/${pageNo}/image/${part}` }));
+  } catch (error) {
+    console.warn(`page ${pageNo}: image render failed: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
 }
 
 export function sentenceCountsByPart(
@@ -303,8 +318,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
 
   async function prepare(pageNo: number): Promise<PlayerPage> {
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
-    const imagePaths = await ensurePageImages(config, dir, info, pageNo);
-    const images = imagePaths.map((_path, part) => ({ part, url: `/api/pages/${pageNo}/image/${part}` }));
+    const images = await prepareImages(config, dir, info, pageNo);
     const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
     const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
     let page = state.pages.find((item) => item.pageNo === pageNo);
