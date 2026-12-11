@@ -71,4 +71,20 @@ describe("loadConfig", () => {
     expect(config.tlsKeyPath).toBe("D:/certs/server.key");
     expect(config.serveHost).toBe("192.168.111.11");
   });
+
+  it("defaults audio channels and TTS split method", () => {
+    const config = loadConfig({});
+    expect(config.audioChannels).toBe(1);
+    expect(config.ttsTextSplitMethod).toBe("cut5");
+  });
+
+  it("reads audio channel and TTS split method overrides", () => {
+    const config = loadConfig({ M0_AUDIO_CHANNELS: "2", M0_TTS_TEXT_SPLIT_METHOD: "cut3" });
+    expect(config.audioChannels).toBe(2);
+    expect(config.ttsTextSplitMethod).toBe("cut3");
+  });
+
+  it("rejects invalid audio channels", () => {
+    expect(() => loadConfig({ M0_AUDIO_CHANNELS: "3" })).toThrow();
+  });
 });

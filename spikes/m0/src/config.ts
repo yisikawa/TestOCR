@@ -29,6 +29,8 @@ export interface M0Config {
   paragraphPauseMs: number;
   audioBitrate: string;
   audioSampleRate: number;
+  audioChannels: number;
+  ttsTextSplitMethod: string;
 }
 
 function numberEnv(value: string | undefined, fallback: number): number {
@@ -43,6 +45,12 @@ function writingDirectionEnv(value: string | undefined): WritingDirectionSetting
   if (trimmed === undefined || trimmed === "" || trimmed === "auto") return "auto";
   if (trimmed === "vertical" || trimmed === "horizontal") return trimmed;
   throw new Error(`invalid writing direction: ${value}`);
+}
+
+function audioChannelsEnv(value: string | undefined): number {
+  const channels = numberEnv(value, 1);
+  if (channels !== 1 && channels !== 2) throw new Error(`invalid audio channels: ${value}`);
+  return channels;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
@@ -72,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): M0Config {
     paragraphPauseMs: numberEnv(env.M0_PARAGRAPH_PAUSE_MS, 400),
     audioBitrate: env.M0_AUDIO_BITRATE ?? "96k",
     audioSampleRate: numberEnv(env.M0_AUDIO_SAMPLE_RATE, 24000),
+    audioChannels: audioChannelsEnv(env.M0_AUDIO_CHANNELS),
+    ttsTextSplitMethod: env.M0_TTS_TEXT_SPLIT_METHOD ?? "cut5",
   };
 }
 
