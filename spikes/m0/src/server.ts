@@ -5,12 +5,23 @@ import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import { Type } from "@sinclair/typebox";
 
-export interface PlayerSentence { text: string; startMs: number; endMs: number }
-export interface PlayerPage { pageNo: number; audioUrl: string; durationMs: number; sentences: PlayerSentence[] }
+export interface PlayerSentence { text: string; startMs: number; endMs: number; part?: number }
+export interface PlayerImage { part: number; url: string }
+export interface PlayerPage {
+  pageNo: number;
+  audioUrl: string;
+  durationMs: number;
+  sentences: PlayerSentence[];
+  images: PlayerImage[];
+}
 
-const SentenceSchema = Type.Object({ text: Type.String(), startMs: Type.Number(), endMs: Type.Number() });
+const SentenceSchema = Type.Object({
+  text: Type.String(), startMs: Type.Number(), endMs: Type.Number(), part: Type.Optional(Type.Number()),
+});
+const ImageSchema = Type.Object({ part: Type.Number(), url: Type.String() });
 const PageSchema = Type.Object({
-  pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(), sentences: Type.Array(SentenceSchema),
+  pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(),
+  sentences: Type.Array(SentenceSchema), images: Type.Array(ImageSchema),
 });
 const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number() });
 const ErrorSchema = Type.Object({ error: Type.String() });
@@ -19,6 +30,7 @@ export interface BuildServerOptions {
   audioDir: string;
   title: string;
   totalPages: number;
+  resolvePageImage: (pageNo: number, part: number) => string | null;
   preparePage: (pageNo: number) => Promise<PlayerPage>;
 }
 
@@ -40,6 +52,24 @@ export function buildServer(options: BuildServerOptions) {
       const pageNo = Number(page);
       if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > options.totalPages) return reply.code(404).send({ error: "page not found" });
       return options.preparePage(pageNo);
+    });
+    app.get("/api/pages/:page/image/:part", async (request, reply) => {
+      const { page, part } = request.params as { page: string; part: string };
+      if (!/^\d+$/.test(page) || !/^[01]$/.test(part)) return reply.code(404).send({ error: "image not found" });
+      const pageNo = Number(page);
+      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > options.totalPages) {
+        return reply.code(404).send({ error: "image not found" });
+      }
+      const path = options.resolvePageImage(pageNo, Number(part));
+      if (!path) return reply.code(404).send({ error: "image not found" });
+      try {
+        statSync(path);
+      } catch {
+        return reply.code(404).send({ error: "image not found" });
+      }
+      return reply
+        .headers({ "Cache-Control": "private, max-age=3600", "Content-Type": "image/jpeg" })
+        .send(createReadStream(path));
     });
     app.get("/audio/:page.mp3", async (request, reply) => {
       const { page } = request.params as { page: string };

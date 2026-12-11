@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ocrPages, parsePages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -217,5 +217,25 @@ describe("sentenceCountsByPart", () => {
 
     const emptyDir = mkdtempSync(join(tmpdir(), "m0-cli-counts-missing-"));
     expect(sentenceCountsByPart(emptyDir, info, 1, "ja")).toBeNull();
+  });
+});
+
+describe("assignSentenceParts", () => {
+  const sentences = [
+    { text: "一。", startMs: 0, endMs: 10 },
+    { text: "二。", startMs: 10, endMs: 20 },
+    { text: "三。", startMs: 20, endMs: 30 },
+  ];
+
+  it("assigns parts when counts match", () => {
+    expect(assignSentenceParts(sentences, [2, 1]).map((sentence) => sentence.part)).toEqual([0, 0, 1]);
+  });
+
+  it("omits parts when counts do not match", () => {
+    expect(assignSentenceParts(sentences, [1, 1]).every((sentence) => sentence.part === undefined)).toBe(true);
+  });
+
+  it("omits parts when counts are null", () => {
+    expect(assignSentenceParts(sentences, null).every((sentence) => sentence.part === undefined)).toBe(true);
   });
 });

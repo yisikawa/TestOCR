@@ -166,6 +166,31 @@ export function sentenceCountsByPart(
   return counts;
 }
 
+export function assignSentenceParts(
+  sentences: Array<{ text: string; startMs: number; endMs: number }>,
+  counts: number[] | null,
+): Array<{ text: string; startMs: number; endMs: number; part?: number }> {
+  const total = counts?.reduce((sum, count) => sum + count, 0) ?? -1;
+  if (!counts || total !== sentences.length) return sentences.map((sentence) => ({ ...sentence }));
+  const parts: number[] = [];
+  for (const [part, count] of counts.entries()) {
+    for (let index = 0; index < count; index += 1) parts.push(part);
+  }
+  return sentences.map((sentence, index) => ({ ...sentence, part: parts[index] }));
+}
+
+function resolvePageImage(dir: string, info: PdfInfo, pageNo: number, part: number): string | null {
+  const page = info.pages.find((item) => item.pageNo === pageNo);
+  if (!page) return null;
+  if (page.isSpread) {
+    if (part !== 0 && part !== 1) return null;
+    const first = info.writingDirection === "horizontal" ? "left" : "right";
+    const second = first === "left" ? "right" : "left";
+    return join(dir, "tmp", `p${pad(pageNo)}_${part === 0 ? first : second}.jpg`);
+  }
+  return part === 0 ? join(dir, "tmp", `p${pad(pageNo)}.jpg`) : null;
+}
+
 async function textPageFor(config: M0Config, dir: string, info: PdfInfo, pageNo: number, fallbackLanguage: string): Promise<TextPage> {
   await ensurePageOcr(config, dir, info, pageNo, false);
   const page = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);
@@ -282,18 +307,25 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
 
   async function prepare(pageNo: number): Promise<PlayerPage> {
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
+    const imagePaths = await ensurePageImages(config, dir, info, pageNo);
+    const images = imagePaths.map((_path, part) => ({ part, url: `/api/pages/${pageNo}/image/${part}` }));
     const audioPath = join(dir, "audio", `chapter_${pageNo}.mp3`);
     const timingsPath = join(dir, "timings", `chapter_${pageNo}.json`);
     let page = state.pages.find((item) => item.pageNo === pageNo);
     if (page && existsSync(audioPath) && existsSync(timingsPath)) {
       const timings = await readJson<PageTimings>(timingsPath);
-      return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
+      const counts = sentenceCountsByPart(dir, info, pageNo, lang);
+      return {
+        pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs,
+        sentences: assignSentenceParts(timings.sentences, counts), images,
+      };
     }
     if (!page) {
       page = await textPageFor(config, dir, info, pageNo, lang);
       state = upsertTextPage(state, page);
       await saveTextState(dir, state);
     }
+    const counts = sentenceCountsByPart(dir, info, pageNo, lang);
     if (!existsSync(audioPath) || !existsSync(timingsPath)) {
       profile ??= buildVoiceProfile(config);
       engine ??= new GptSovitsEngine(config);
@@ -303,7 +335,10 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       });
     }
     const timings = await readJson<PageTimings>(timingsPath);
-    return { pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs, sentences: timings.sentences };
+    return {
+      pageNo, audioUrl: `/audio/${pageNo}.mp3`, durationMs: timings.durationMs,
+      sentences: assignSentenceParts(timings.sentences, counts), images,
+    };
   }
 
   function preparePage(pageNo: number): Promise<PlayerPage> {
@@ -316,6 +351,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     audioDir: join(dir, "audio"),
     title: state.title,
     totalPages: state.totalPages,
+    resolvePageImage: (pageNo, part) => resolvePageImage(dir, info, pageNo, part),
     preparePage,
   });
   await app.listen({ host: "127.0.0.1", port });
