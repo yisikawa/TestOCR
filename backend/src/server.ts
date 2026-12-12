@@ -1,6 +1,6 @@
 import { createReadStream, statSync } from "node:fs";
 import { join } from "node:path";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import { Type } from "@sinclair/typebox";
@@ -59,6 +59,8 @@ export function buildServer(options: BuildServerOptions) {
     : Fastify({ logger: false });
   void app.register(swagger, { openapi: { info: { title: "M0 Player", version: "0.0.1" } } });
   void app.register(fastifyStatic, { root: options.frontendRoot ?? defaultFrontendRoot(), prefix: "/" });
+  const fail = (reply: FastifyReply, error: unknown, fallback: string) =>
+    reply.code(500).send({ error: error instanceof Error ? error.message : fallback });
   // Routes are added in after() so the swagger onRoute hook is installed first and the
   // generated OpenAPI document actually contains them (buildServer stays synchronous).
   app.after(() => {
@@ -78,7 +80,7 @@ export function buildServer(options: BuildServerOptions) {
       try {
         return await options.listDriveFolders(folderPath, refreshFolders);
       } catch (error) {
-        return reply.code(500).send({ error: error instanceof Error ? error.message : "folders failed" });
+        return fail(reply, error, "folders failed");
       }
     });
     app.get("/api/drive/search", async (request, reply) => {
@@ -97,7 +99,7 @@ export function buildServer(options: BuildServerOptions) {
       try {
         return { files: await options.searchDrive(query, folderPath) };
       } catch (error) {
-        return reply.code(500).send({ error: error instanceof Error ? error.message : "search failed" });
+        return fail(reply, error, "search failed");
       }
     });
     app.post("/api/books/select", async (request, reply) => {
@@ -109,7 +111,7 @@ export function buildServer(options: BuildServerOptions) {
         if (!book) return reply.code(404).send({ error: "file not found" });
         return book;
       } catch (error) {
-        return reply.code(500).send({ error: error instanceof Error ? error.message : "select failed" });
+        return fail(reply, error, "select failed");
       }
     });
     app.post("/api/pages/:page/prepare", {
@@ -127,7 +129,7 @@ export function buildServer(options: BuildServerOptions) {
         if (error instanceof Error && (error.name === "SupersededError" || error.name === "AbortError")) {
           return reply.code(409).send({ error: "superseded" });
         }
-        throw error;
+        return fail(reply, error, "prepare failed");
       }
     });
     app.get("/api/pages/:page/image/:part", async (request, reply) => {
