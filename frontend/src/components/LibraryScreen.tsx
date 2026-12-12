@@ -5,7 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { searchDrive, selectBook, type DriveFile } from "../lib/api";
+import { fetchDriveFolders, searchDrive, selectBook, type DriveFile, type DriveFolder } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
 import type { BookInfo } from "../player";
 
@@ -61,6 +61,11 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
   const [pendingFile, setPendingFile] = useState<DriveFile | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selectError, setSelectError] = useState<string | null>(null);
+  const [folderPath, setFolderPath] = useState("");
+  const [folderParent, setFolderParent] = useState<string | null>(null);
+  const [subfolders, setSubfolders] = useState<DriveFolder[]>([]);
+  const [foldersStatus, setFoldersStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [foldersError, setFoldersError] = useState<string | null>(null);
   const dialogOpen = pendingFile !== null;
 
   const searchIdRef = useRef(0);
@@ -70,6 +75,8 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
   const dialogRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const folderIdRef = useRef(0);
+  const foldersLoadedRef = useRef(false);
 
   const cancelDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -77,6 +84,30 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
       debounceRef.current = null;
     }
   }, []);
+
+  const loadFolders = useCallback(async (path: string) => {
+    const id = ++folderIdRef.current;
+    setFoldersStatus("loading");
+    setFoldersError(null);
+    try {
+      const listing = await fetchDriveFolders(path);
+      if (id !== folderIdRef.current) return;
+      setFolderPath(listing.path);
+      setFolderParent(listing.parent);
+      setSubfolders(listing.folders);
+      setFoldersStatus("ready");
+    } catch (error) {
+      if (id !== folderIdRef.current) return;
+      setFoldersError(errorMessage(error));
+      setFoldersStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!visible || foldersLoadedRef.current) return;
+    foldersLoadedRef.current = true;
+    void loadFolders("");
+  }, [visible, loadFolders]);
 
   const runSearch = useCallback(
     async (raw: string) => {
@@ -94,7 +125,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
       setSearchError(null);
       setTruncated(false);
       try {
-        const found = await searchDrive(trimmed);
+        const found = await searchDrive(trimmed, folderPath);
         if (requestId !== searchIdRef.current) return;
         const safe = Array.isArray(found) ? found : [];
         setFiles(safe.slice(0, MAX_RESULTS));
@@ -109,8 +140,24 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
         setStatus("error");
       }
     },
-    [cancelDebounce],
+    [cancelDebounce, folderPath],
   );
+
+  const goToFolder = (path: string) => {
+    cancelDebounce();
+    searchIdRef.current += 1;
+    setQuery("");
+    setFiles([]);
+    setTruncated(false);
+    setSearchError(null);
+    setStatus("idle");
+    void loadFolders(path);
+  };
+
+  const goUp = () => {
+    if (folderParent === null) return;
+    goToFolder(folderParent);
+  };
 
   useEffect(() => {
     cancelDebounce();
@@ -244,6 +291,57 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
           </button>
           <h1 className="text-lg font-semibold">本を選ぶ</h1>
         </header>
+
+        <section aria-label="検索フォルダ" className="flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={goUp}
+              disabled={folderParent === null || foldersStatus === "loading"}
+              className="min-h-11 min-w-16 rounded-lg bg-slate-800 px-4 font-medium text-slate-100 transition active:bg-slate-700 disabled:opacity-50"
+            >
+              上へ
+            </button>
+            <p className="min-w-0 flex-1 truncate text-sm text-slate-300">
+              検索フォルダ: Drive{folderPath ? ` / ${folderPath.split("/").join(" / ")}` : ""}
+            </p>
+          </div>
+          {foldersStatus === "loading" ? (
+            <p role="status" className="text-sm text-slate-400">フォルダを読み込み中…</p>
+          ) : null}
+          {foldersStatus === "error" ? (
+            <div role="alert" className="rounded-lg bg-slate-900 p-3 text-sm text-red-300">
+              <p>フォルダの取得に失敗しました: {foldersError}</p>
+              <button
+                type="button"
+                onClick={() => void loadFolders(folderPath)}
+                className="mt-2 min-h-11 rounded-lg bg-slate-700 px-4 font-medium text-slate-50 transition active:bg-slate-600"
+              >
+                再試行
+              </button>
+            </div>
+          ) : null}
+          {foldersStatus === "ready" && subfolders.length === 0 ? (
+            <p className="text-sm text-slate-400">サブフォルダはありません</p>
+          ) : null}
+          {subfolders.length > 0 ? (
+            <ul aria-label="サブフォルダ" className="flex flex-col gap-2">
+              {subfolders.map((folder) => (
+                <li key={folder.path}>
+                  <button
+                    type="button"
+                    onClick={() => goToFolder(folder.path)}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left text-sm text-slate-100 transition active:bg-slate-800"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                    <span aria-hidden="true" className="text-slate-400">›</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="text-sm text-slate-400">このフォルダ以下を検索します</p>
+        </section>
 
         <form role="search" onSubmit={handleSubmit} className="flex gap-2">
           <input

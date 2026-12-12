@@ -2,19 +2,24 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryScreen } from "../src/components/LibraryScreen";
-import { searchDrive, selectBook } from "../src/lib/api";
+import { fetchDriveFolders, searchDrive, selectBook } from "../src/lib/api";
 import type { BookInfo } from "../src/player";
 
 vi.mock("../src/lib/api", () => ({
+  fetchDriveFolders: vi.fn(async () => ({ path: "", parent: null, folders: [] })),
   searchDrive: vi.fn(async () => [
     { path: "Books/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z" },
   ]),
   selectBook: vi.fn(async () => ({ slug: "b1", title: "本", totalPages: 10 })),
 }));
 
+const ROOT_FOLDERS = { path: "", parent: null as string | null, folders: [] as { name: string; path: string }[] };
+
 afterEach(() => {
   cleanup();
   document.body.removeAttribute("tabindex");
+  vi.mocked(fetchDriveFolders).mockReset();
+  vi.mocked(fetchDriveFolders).mockResolvedValue(ROOT_FOLDERS);
   vi.mocked(searchDrive).mockClear();
   vi.mocked(selectBook).mockClear();
 });
@@ -30,6 +35,20 @@ function deferred<T>() {
     resolve = res;
   });
   return { promise, resolve };
+}
+
+type FolderListing = {
+  path: string;
+  parent: string | null;
+  folders: { name: string; path: string }[];
+};
+
+function mockFolders(byPath: Record<string, FolderListing>) {
+  vi.mocked(fetchDriveFolders).mockImplementation(async (path: string) => {
+    const listing = byPath[path];
+    if (!listing) throw new Error(`unexpected folder: ${path}`);
+    return listing;
+  });
 }
 
 describe("LibraryScreen", () => {
@@ -299,5 +318,92 @@ describe("LibraryScreen", () => {
     });
     await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1));
     expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("loads the root folders on first display", async () => {
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    expect(await screen.findByText("サブフォルダはありません")).toBeTruthy();
+    expect(screen.getByText("検索フォルダ: Drive")).toBeTruthy();
+    expect(fetchDriveFolders).toHaveBeenCalledWith("");
+  });
+
+  it("opens a folder and enables going up", async () => {
+    mockFolders({
+      "": { path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] },
+      Doc: { path: "Doc", parent: "", folders: [] },
+    });
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Doc" }));
+    expect(await screen.findByText("検索フォルダ: Drive / Doc")).toBeTruthy();
+    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc");
+
+    const up = screen.getByRole("button", { name: "上へ" }) as HTMLButtonElement;
+    await waitFor(() => expect(up.disabled).toBe(false));
+  });
+
+  it("goes up to the parent folder", async () => {
+    mockFolders({
+      "": { path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] },
+      Doc: { path: "Doc", parent: "", folders: [{ name: "2024books", path: "Doc/2024books" }] },
+      "Doc/2024books": { path: "Doc/2024books", parent: "Doc", folders: [] },
+    });
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Doc" }));
+    fireEvent.click(await screen.findByRole("button", { name: "2024books" }));
+    expect(await screen.findByText("検索フォルダ: Drive / Doc / 2024books")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "上へ" }));
+    expect(await screen.findByText("検索フォルダ: Drive / Doc")).toBeTruthy();
+    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc");
+    expect(screen.getByRole("button", { name: "2024books" })).toBeTruthy();
+  });
+
+  it("clears the search when changing folders", async () => {
+    mockFolders({
+      "": { path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] },
+      Doc: { path: "Doc", parent: "", folders: [] },
+    });
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    await screen.findByRole("button", { name: "Doc" });
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+
+    fireEvent.click(screen.getByRole("button", { name: "Doc" }));
+    await waitFor(() => expect(screen.queryByText("本.pdf")).toBeNull());
+    expect((screen.getByLabelText("検索") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("本の名前で検索してください")).toBeTruthy();
+  });
+
+  it("searches inside the selected folder", async () => {
+    mockFolders({
+      "": { path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] },
+      Doc: { path: "Doc", parent: "", folders: [{ name: "2024books", path: "Doc/2024books" }] },
+      "Doc/2024books": { path: "Doc/2024books", parent: "Doc", folders: [] },
+    });
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Doc" }));
+    fireEvent.click(await screen.findByRole("button", { name: "2024books" }));
+    await screen.findByText("検索フォルダ: Drive / Doc / 2024books");
+
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+    expect(searchDrive).toHaveBeenCalledWith("本", "Doc/2024books");
+  });
+
+  it("shows a folder error and retries", async () => {
+    vi.mocked(fetchDriveFolders).mockRejectedValueOnce(new Error("ネットワークエラー"));
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    expect(await screen.findByText(/フォルダの取得に失敗しました/)).toBeTruthy();
+    expect(screen.getByText(/ネットワークエラー/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "再試行" }));
+    expect(await screen.findByText("サブフォルダはありません")).toBeTruthy();
+    expect(fetchDriveFolders).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/フォルダの取得に失敗しました/)).toBeNull();
   });
 });

@@ -15,6 +15,9 @@ export interface DriveFile {
   slug?: string;
 }
 
+export interface DriveFolder { name: string; path: string }
+export interface DriveFolderListing { path: string; parent: string | null; folders: DriveFolder[] }
+
 async function request<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -54,9 +57,16 @@ export function preparePage(pageNo: number): Promise<PlayerPage> {
   );
 }
 
-export async function searchDrive(query: string): Promise<DriveFile[]> {
+export function fetchDriveFolders(path: string): Promise<DriveFolderListing> {
+  const suffix = path ? `?path=${encodeURIComponent(path)}` : "";
+  return request<DriveFolderListing>(`/api/drive/folders${suffix}`, { method: "GET" }, 30_000);
+}
+
+export async function searchDrive(query: string, folder?: string): Promise<DriveFile[]> {
+  const params = new URLSearchParams({ q: query });
+  if (folder !== undefined) params.set("folder", folder);
   const body = await request<{ files: DriveFile[] }>(
-    `/api/drive/search?q=${encodeURIComponent(query)}`,
+    `/api/drive/search?${params.toString()}`,
     { method: "GET" },
     60_000,
   );

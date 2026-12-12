@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchBook, searchDrive, selectBook } from "../src/lib/api";
+import { ApiError, fetchBook, fetchDriveFolders, searchDrive, selectBook } from "../src/lib/api";
 
 function mockFetch(status: number, body: unknown) {
   return vi.fn(async () => new Response(JSON.stringify(body), {
@@ -24,7 +24,35 @@ describe("api", () => {
     vi.stubGlobal("fetch", fetchMock);
     await searchDrive("吾輩 は 猫");
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/drive/search?q=%E5%90%BE%E8%BC%A9%20%E3%81%AF%20%E7%8C%AB",
+      "/api/drive/search?q=%E5%90%BE%E8%BC%A9+%E3%81%AF+%E7%8C%AB",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("fetches folders with an encoded path", async () => {
+    const fetchMock = mockFetch(200, {
+      path: "Doc/2024books",
+      parent: "Doc",
+      folders: [{ name: "2024", path: "Doc/2024books/2024" }],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchDriveFolders("Doc/2024books")).resolves.toEqual({
+      path: "Doc/2024books",
+      parent: "Doc",
+      folders: [{ name: "2024", path: "Doc/2024books/2024" }],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/drive/folders?path=Doc%2F2024books",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("passes folder to search", async () => {
+    const fetchMock = mockFetch(200, { files: [] });
+    vi.stubGlobal("fetch", fetchMock);
+    await searchDrive("本", "Doc/2024books");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/drive/search?q=%E6%9C%AC&folder=Doc%2F2024books",
       expect.objectContaining({ method: "GET" }),
     );
   });
