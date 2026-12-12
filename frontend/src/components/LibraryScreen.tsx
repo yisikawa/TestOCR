@@ -449,16 +449,18 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
         {!query.trim() && folderFilesStatus === "idle" && folderFiles.length > 0 ? (
           <div className="flex flex-col gap-2">
             <h2 className="text-sm font-medium text-slate-300">このフォルダのPDF</h2>
-            <ul aria-label="このフォルダのPDF" className="flex flex-col gap-2">
-              {folderFiles.map((file) => (
-                <FileRow
-                  key={file.path}
-                  file={file}
-                  current={isCurrentFile(file, currentSlug, currentPath)}
-                  onOpen={openDialog}
-                />
-              ))}
-            </ul>
+            <div className="max-h-[50dvh] overflow-y-auto overscroll-contain pr-1">
+              <ul aria-label="このフォルダのPDF" className="flex flex-col gap-2">
+                {folderFiles.map((file) => (
+                  <FileRow
+                    key={file.path}
+                    file={file}
+                    current={isCurrentFile(file, currentSlug, currentPath)}
+                    onOpen={openDialog}
+                  />
+                ))}
+              </ul>
+            </div>
           </div>
         ) : null}
 
@@ -483,16 +485,18 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
 
         {status === "results" && files.length > 0 ? (
           <>
-            <ul aria-label="検索結果" className="flex flex-col gap-2">
-              {files.map((file) => (
-                <FileRow
-                  key={file.path}
-                  file={file}
-                  current={isCurrentFile(file, currentSlug, currentPath)}
-                  onOpen={openDialog}
-                />
-              ))}
-            </ul>
+            <div className="max-h-[50dvh] overflow-y-auto overscroll-contain pr-1">
+              <ul aria-label="検索結果" className="flex flex-col gap-2">
+                {files.map((file) => (
+                  <FileRow
+                    key={file.path}
+                    file={file}
+                    current={isCurrentFile(file, currentSlug, currentPath)}
+                    onOpen={openDialog}
+                  />
+                ))}
+              </ul>
+            </div>
             {truncated ? (
               <p className="text-xs text-amber-300">50件以上あります。絞り込んでください</p>
             ) : null}
