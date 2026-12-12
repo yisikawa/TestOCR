@@ -154,8 +154,8 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /api/book` | `{slug, title, totalPages, path?}`。`path` は `drive.json` の Drive パス（ない場合は省略） |
-| `GET /api/drive/folders?path=` | 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name,path}]}` で返す。`path` 未指定・空文字は Drive ルート（`path:""`、`parent:null`、ルート直下の `folders`）。パスは `/` 区切りに正規化し、`..` は 400。rclone 失敗は 500 |
-| `GET /api/drive/search?q=&folder=` | 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`folder` 省略時は `M0_GDRIVE_ROOT` 配下、空文字は Drive 全体、`..` は 400。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `{"files":[]}`、rclone 失敗は 500 |
+| `GET /api/drive/folders?path=` | 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name,path}]}` で返す。`path` 未指定・空文字は Drive ルート（`path:""`、`parent:null`、ルート直下の `folders`）。パスは `/` 区切りに正規化し、`..` セグメントは 400。rclone 失敗は 500 |
+| `GET /api/drive/search?q=&folder=` | 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`folder` 省略時は `M0_GDRIVE_ROOT` 配下、空文字は Drive 全体、`..` セグメントは 400。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `{"files":[]}`、rclone 失敗は 500 |
 | `POST /api/books/select` | `{path}` を受け、指定パスの親フォルダのみを rclone で列挙して完全一致を検証し、取得・検証・`drive.json` 保存・解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返す。`M0_GDRIVE_ROOT` 外のパスも選択できる。パス欠落 400、未発見 404、失敗 500 |
 | `POST /api/pages/:page/prepare` | ページの画像・音声・文を遅延生成して返す |
 | `GET /api/pages/:page/image/:part` | ページ半分 JPEG（`part` 0/1、404 あり、`Cache-Control: private, max-age=3600`） |
