@@ -150,4 +150,28 @@ describe("server", () => {
     expect((await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/本.pdf" } })).statusCode).toBe(404);
     await app.close();
   });
+
+  it("treats a repeated q parameter as an empty search instead of failing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-server-search-"));
+    const frontendDir = join(dir, "frontend");
+    writeFrontend(frontendDir);
+    const app = buildServer({
+      getBook: () => ({ slug: "b1", title: "本", totalPages: 1 }),
+      getAudioDir: () => join(dir, "audio"),
+      frontendRoot: frontendDir,
+      resolvePageImage: () => null,
+      preparePage: async (pageNo) => ({ pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] }),
+      searchDrive: async (query) => {
+        // normalizeSearch in production throws for non-string input; the route
+        // must coerce a repeated ?q=a&q=b (parsed as an array) to "".
+        if (typeof query !== "string") throw new TypeError("query.normalize is not a function");
+        return query ? [{ path: "Books/本.pdf", name: "本.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z", slug: "本-0123abcd" }] : [];
+      },
+    });
+    await app.ready();
+    const repeated = await app.inject({ method: "GET", url: "/api/drive/search?q=a&q=b" });
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toEqual({ files: [] });
+    await app.close();
+  });
 });

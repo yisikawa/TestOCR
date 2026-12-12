@@ -60,7 +60,13 @@ export interface PlayerController {
 }
 
 function loadSpeed(): number {
-  const value = Number(localStorage.getItem(SPEED_KEY));
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(SPEED_KEY);
+  } catch {
+    return 1;
+  }
+  const value = Number(raw);
   return SPEED_OPTIONS.some((option) => option.value === value) ? value : 1;
 }
 
@@ -295,6 +301,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
       save();
     };
     const handleEnded = () => {
+      setPlaying(false);
       if (!autoAdvanceRef.current) return;
       if (!preparingRef.current && loadedPageRef.current < totalPagesRef.current) {
         void prepareAndPlay(loadedPageRef.current + 1, 0, true);

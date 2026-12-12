@@ -64,8 +64,9 @@ export function buildServer(options: BuildServerOptions) {
     app.get("/api/drive/search", async (request, reply) => {
       if (!options.searchDrive) return reply.code(404).send({ error: "not found" });
       const { q } = request.query as { q?: string };
+      const query = typeof q === "string" ? q : "";
       try {
-        return { files: await options.searchDrive(q ?? "") };
+        return { files: await options.searchDrive(query) };
       } catch (error) {
         return reply.code(500).send({ error: error instanceof Error ? error.message : "search failed" });
       }
