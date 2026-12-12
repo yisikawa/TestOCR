@@ -18,9 +18,14 @@ export interface DriveFile {
 export interface DriveFolder { name: string; path: string }
 export interface DriveFolderListing { path: string; parent: string | null; folders: DriveFolder[] }
 
-async function request<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T> {
+async function request<T>(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
     if (!response.ok) {
@@ -36,12 +41,14 @@ async function request<T>(url: string, init: RequestInit, timeoutMs: number): Pr
     return (await response.json()) as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError("タイムアウトしました", 0);
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -49,7 +56,7 @@ export function fetchBook(): Promise<BookInfo> {
   return request<BookInfo>("/api/book", { method: "GET" }, 30_000);
 }
 
-export function preparePage(pageNo: number, prefetch = false): Promise<PlayerPage> {
+export function preparePage(pageNo: number, prefetch = false, signal?: AbortSignal): Promise<PlayerPage> {
   return request<PlayerPage>(
     `/api/pages/${pageNo}/prepare`,
     {
@@ -58,6 +65,7 @@ export function preparePage(pageNo: number, prefetch = false): Promise<PlayerPag
       body: JSON.stringify(prefetch ? { prefetch: true } : {}),
     },
     300_000,
+    signal,
   );
 }
 

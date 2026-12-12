@@ -58,7 +58,9 @@ export async function ensurePageOcr(
   force: boolean,
   engine: OcrEngine = GlmOcrEngine.fromConfig(config),
   modelDigest?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const page = info.pages.find((item) => item.pageNo === pageNo);
   if (!page) throw new Error(`page not found in pages.json: ${pageNo}`);
   const digest = modelDigest ?? (await fetchOllamaModelDigest(config));
@@ -79,10 +81,11 @@ export async function ensurePageOcr(
   const imagePaths = imagePathsForPage(dir, info, pageNo)!;
   const meta = readImageMeta(imageMetaPath(dir, pageNo));
   for (const part of missing) {
+    signal?.throwIfAborted();
     const out = join(dir, "ocr", `p${pad(pageNo)}_${part}.json.gz`);
     const name = basename(imagePaths[part]!);
     const dims = meta?.files.find((file) => file.name === name);
-    const result = await engine.recognize(imagePaths[part]!);
+    const result = await engine.recognize(imagePaths[part]!, signal);
     saveOcrResult({
       ...result,
       imageWidth: dims?.width ?? result.imageWidth,
@@ -175,8 +178,10 @@ export async function ensureTextPage(
   fallbackLanguage: string,
   engine?: OcrEngine,
   modelDigest?: string,
+  signal?: AbortSignal,
 ): Promise<TextState> {
-  await ensurePageOcr(config, dir, info, pageNo, false, engine, modelDigest);
+  await ensurePageOcr(config, dir, info, pageNo, false, engine, modelDigest, signal);
+  signal?.throwIfAborted();
   const built = buildTextPageFromOcr(dir, info, pageNo, fallbackLanguage);
   if (!built.text.trim()) throw new Error(`page ${pageNo} has no readable text`);
   const expected = textFpFor(dir, info, pageNo, fallbackLanguage);
@@ -572,17 +577,20 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   let engine: GptSovitsEngine | undefined;
   let queue: Promise<unknown> = Promise.resolve();
 
-  async function prepare(pageNo: number, prefetch: boolean, requestedAt: number): Promise<PlayerPage> {
+  async function prepare(pageNo: number, prefetch: boolean, requestedAt: number, signal: AbortSignal): Promise<PlayerPage> {
     const { dir, info } = current;
     let state = current.state;
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
+    signal.throwIfAborted();
     const queueWaitMs = Date.now() - requestedAt;
     const imagesStart = Date.now();
     const images = await prepareImages(config, dir, info, pageNo);
     const imagesMs = Date.now() - imagesStart;
+    signal.throwIfAborted();
     const textStart = Date.now();
-    state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+    state = await ensureTextPage(config, dir, info, state, pageNo, lang, undefined, undefined, signal);
     const textMs = Date.now() - textStart;
+    signal.throwIfAborted();
     current.state = state;
     const page = state.pages.find((item) => item.pageNo === pageNo);
     if (!page?.fingerprint) throw new Error(`page ${pageNo} has no text fingerprint`);
@@ -602,6 +610,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     const audioCached = timings !== null;
     let ttsMs = 0;
     if (!timings) {
+      signal.throwIfAborted();
       await unlink(audioPath).catch(() => undefined);
       await unlink(timingsPath).catch(() => undefined);
       engine ??= new GptSovitsEngine(config);
@@ -616,10 +625,12 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         audioDir: join(dir, "audio"),
         timingsDir: join(dir, "timings"),
         fingerprint: audioFp,
+        signal,
       });
       ttsMs = Date.now() - ttsStart;
       timings = result.timings;
     }
+    signal.throwIfAborted();
     console.log(JSON.stringify({
       event: "prepare",
       pageNo,
@@ -642,12 +653,53 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   }
 
   const inFlight = new Map<number, Promise<PlayerPage>>();
+  let requestSeq = 0;
+  let lastUserSeq = 0;
+  let latestUser: { page: number; seq: number } | null = null;
+  let active: { page: number; prefetch: boolean; controller: AbortController } | null = null;
+
+  function supersededError(): Error {
+    const error = new Error("superseded");
+    error.name = "SupersededError";
+    return error;
+  }
 
   function preparePage(pageNo: number, prefetch = false): Promise<PlayerPage> {
     const existing = inFlight.get(pageNo);
-    if (existing) return existing;
+    if (existing) {
+      if (!prefetch) {
+        // Promote an in-flight prefetch for the same page instead of starting
+        // a duplicate job (and make sure its completion clears the user slot).
+        latestUser = { page: pageNo, seq: ++requestSeq };
+        lastUserSeq = requestSeq;
+        if (active?.page === pageNo) active.prefetch = false;
+      }
+      return existing;
+    }
+
+    const seq = ++requestSeq;
+    if (!prefetch) {
+      latestUser = { page: pageNo, seq };
+      lastUserSeq = seq;
+      // The newest user page wins: stop whatever is being prepared now so the
+      // queue can move on to the requested page instead of finishing old work.
+      active?.controller.abort(supersededError());
+    }
+
     const requestedAt = Date.now();
-    const run = queue.then(() => prepare(pageNo, prefetch, requestedAt), () => prepare(pageNo, prefetch, requestedAt));
+    const controller = new AbortController();
+    const start = async () => {
+      if (!prefetch && latestUser?.seq !== seq) throw supersededError();
+      if (prefetch && (latestUser !== null || lastUserSeq > seq)) throw supersededError();
+      active = { page: pageNo, prefetch, controller };
+      try {
+        return await prepare(pageNo, prefetch, requestedAt, controller.signal);
+      } finally {
+        if (active?.controller === controller) active = null;
+        if (latestUser?.page === pageNo) latestUser = null;
+      }
+    };
+    const run = queue.then(start, start);
     inFlight.set(pageNo, run);
     const cleanup = () => {
       if (inFlight.get(pageNo) === run) inFlight.delete(pageNo);
@@ -714,6 +766,11 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   }
 
   async function selectBook(path: string): Promise<BookSummary | null> {
+    // Selecting a book supersedes any page work: stop the running prepare and
+    // make older queued jobs (including prefetches) skip themselves.
+    active?.controller.abort(supersededError());
+    latestUser = null;
+    lastUserSeq = ++requestSeq;
     const requestedAt = Date.now();
     const run = queue.then(async () => {
       const queueWaitMs = Date.now() - requestedAt;

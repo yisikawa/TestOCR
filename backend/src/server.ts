@@ -113,7 +113,7 @@ export function buildServer(options: BuildServerOptions) {
       }
     });
     app.post("/api/pages/:page/prepare", {
-      schema: { response: { 200: PageSchema, 400: ErrorSchema, 404: ErrorSchema } },
+      schema: { response: { 200: PageSchema, 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema } },
     }, async (request, reply) => {
       const { page } = request.params as { page: string };
       if (!/^\d+$/.test(page)) return reply.code(400).send({ error: "invalid page" });
@@ -121,7 +121,14 @@ export function buildServer(options: BuildServerOptions) {
       const { totalPages } = options.getBook();
       if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > totalPages) return reply.code(404).send({ error: "page not found" });
       const body = (request.body ?? {}) as { prefetch?: unknown };
-      return options.preparePage(pageNo, body.prefetch === true);
+      try {
+        return await options.preparePage(pageNo, body.prefetch === true);
+      } catch (error) {
+        if (error instanceof Error && (error.name === "SupersededError" || error.name === "AbortError")) {
+          return reply.code(409).send({ error: "superseded" });
+        }
+        throw error;
+      }
     });
     app.get("/api/pages/:page/image/:part", async (request, reply) => {
       const { page, part } = request.params as { page: string; part: string };

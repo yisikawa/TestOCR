@@ -178,6 +178,34 @@ describe("server", () => {
     await app.close();
   });
 
+  it("maps a superseded prepare to 409", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-server-superseded-"));
+    const frontendDir = join(dir, "frontend");
+    writeFrontend(frontendDir);
+    const app = buildServer({
+      getBook: () => ({ slug: "b1", title: "本", totalPages: 5 }),
+      getAudioDir: () => join(dir, "audio"),
+      frontendRoot: frontendDir,
+      resolvePageImage: () => null,
+      preparePage: async (pageNo) => {
+        if (pageNo === 2) {
+          const error = new Error("superseded");
+          error.name = "SupersededError";
+          throw error;
+        }
+        return { pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] };
+      },
+      searchDrive: async () => [],
+    });
+    await app.ready();
+    const superseded = await app.inject({ method: "POST", url: "/api/pages/2/prepare", headers: { "content-type": "application/json" }, payload: {} });
+    expect(superseded.statusCode).toBe(409);
+    expect(superseded.json()).toEqual({ error: "superseded" });
+    const ok = await app.inject({ method: "POST", url: "/api/pages/1/prepare", headers: { "content-type": "application/json" }, payload: {} });
+    expect(ok.statusCode).toBe(200);
+    await app.close();
+  });
+
   it("lists drive folders and rejects traversal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-server-folders-"));
     const frontendDir = join(dir, "frontend");

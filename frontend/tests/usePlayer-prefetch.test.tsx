@@ -13,12 +13,17 @@ function Harness({ totalPages, autoAdvance = true }: { totalPages: number; autoA
   const controller = usePlayer({ slug: "b1", title: "本", totalPages }, { autoAdvance });
   return (
     <div>
+      <span data-testid="page">{controller.current}</span>
       <button type="button" onClick={() => controller.step(1)}>
         next
       </button>
       <audio ref={controller.audioRef} />
     </div>
   );
+}
+
+function preparedPages(): number[] {
+  return vi.mocked(preparePage).mock.calls.map(([pageNo]) => pageNo);
 }
 
 async function flush() {
@@ -57,7 +62,7 @@ describe("usePlayer prefetch", () => {
   it("prefetches the next page after the current page is ready", async () => {
     render(<Harness totalPages={3} />);
     await flush();
-    expect(preparePage).toHaveBeenCalledWith(1);
+    expect(preparePage).toHaveBeenCalledWith(1, false, expect.any(AbortSignal));
 
     await act(async () => {
       vi.advanceTimersByTime(2000);
@@ -73,7 +78,7 @@ describe("usePlayer prefetch", () => {
       vi.advanceTimersByTime(2000);
     });
     expect(preparePage).toHaveBeenCalledTimes(1);
-    expect(preparePage).toHaveBeenCalledWith(1);
+    expect(preparePage).toHaveBeenCalledWith(1, false, expect.any(AbortSignal));
   });
 
   it("does not prefetch when auto-advance is off", async () => {
@@ -83,7 +88,7 @@ describe("usePlayer prefetch", () => {
       vi.advanceTimersByTime(2000);
     });
     expect(preparePage).toHaveBeenCalledTimes(1);
-    expect(preparePage).toHaveBeenCalledWith(1);
+    expect(preparePage).toHaveBeenCalledWith(1, false, expect.any(AbortSignal));
   });
 });
 
@@ -98,7 +103,7 @@ describe("usePlayer page steps", () => {
     });
     await flush();
 
-    expect(preparePage).toHaveBeenCalledWith(2);
+    expect(preparePage).toHaveBeenCalledWith(2, false, expect.any(AbortSignal));
   });
 
   it("coalesces two rapid next presses into one skip", async () => {
@@ -108,16 +113,17 @@ describe("usePlayer page steps", () => {
     const next = screen.getByRole("button", { name: "next" });
     fireEvent.click(next);
     fireEvent.click(next);
+    expect(screen.getByTestId("page").textContent).toBe("3");
     await act(async () => {
       vi.advanceTimersByTime(300);
     });
     await flush();
 
-    expect(preparePage).toHaveBeenCalledWith(3);
-    expect(preparePage).not.toHaveBeenCalledWith(2);
+    expect(preparedPages()).toContain(3);
+    expect(preparedPages()).not.toContain(2);
   });
 
-  it("jumps to the latest target after an in-flight prepare instead of queueing it", async () => {
+  it("updates the page immediately and cancels the in-flight prepare", async () => {
     let resolveTwo!: (value: PlayerPage) => void;
     const pageTwo = new Promise<PlayerPage>((resolve) => {
       resolveTwo = resolve;
@@ -136,21 +142,26 @@ describe("usePlayer page steps", () => {
       vi.advanceTimersByTime(300);
     });
     await flush();
-    expect(preparePage).toHaveBeenCalledWith(2);
+    expect(preparePage).toHaveBeenCalledWith(2, false, expect.any(AbortSignal));
 
-    // Both presses land while page 2 is still being prepared.
+    // Both presses land while page 2 is still being prepared: the page number
+    // moves immediately and only the final target is requested.
     fireEvent.click(next);
     fireEvent.click(next);
-    expect(preparePage).not.toHaveBeenCalledWith(3);
-    expect(preparePage).not.toHaveBeenCalledWith(4);
+    expect(screen.getByTestId("page").textContent).toBe("4");
+    expect(preparedPages()).not.toContain(3);
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    await flush();
+    expect(preparedPages()).toContain(4);
+    expect(preparedPages()).not.toContain(3);
 
     await act(async () => {
       resolveTwo(makePage(2));
       await pageTwo;
     });
     await flush();
-
-    expect(preparePage).toHaveBeenCalledWith(4);
-    expect(preparePage).not.toHaveBeenCalledWith(3);
   });
 });

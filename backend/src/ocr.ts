@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { combineSignals } from "./abort.js";
 import type { M0Config } from "./config.js";
 
 export interface OcrResult {
@@ -13,13 +14,13 @@ export interface OcrResult {
 
 export interface OcrEngine {
   name: string;
-  recognize(imagePath: string): Promise<OcrResult>;
+  recognize(imagePath: string, signal?: AbortSignal): Promise<OcrResult>;
 }
 
 export class FakeOcrEngine implements OcrEngine {
   name = "fake";
   constructor(private readonly text: string) {}
-  async recognize(_imagePath: string): Promise<OcrResult> {
+  async recognize(_imagePath: string, _signal?: AbortSignal): Promise<OcrResult> {
     return { text: this.text, engine: this.name, imageWidth: 0, imageHeight: 0 };
   }
 }
@@ -71,10 +72,11 @@ export class GlmOcrEngine implements OcrEngine {
     });
   }
 
-  async recognize(imagePath: string): Promise<OcrResult> {
+  async recognize(imagePath: string, signal?: AbortSignal): Promise<OcrResult> {
     const content = readFileSync(imagePath).toString("base64");
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      signal?.throwIfAborted();
       try {
         const response = await this.fetchImpl(`${this.endpoint}/api/generate`, {
           method: "POST",
@@ -86,7 +88,7 @@ export class GlmOcrEngine implements OcrEngine {
             stream: false,
             options: { num_ctx: this.numCtx, temperature: 0 },
           }),
-          signal: AbortSignal.timeout(this.timeoutMs),
+          signal: combineSignals(this.timeoutMs, signal),
         });
         if (!response.ok) {
           let detail = "";
@@ -97,6 +99,7 @@ export class GlmOcrEngine implements OcrEngine {
         if (typeof payload.response !== "string") throw new Error('ollama response is missing a "response" string');
         return { text: payload.response.trim(), engine: this.name, imageWidth: 0, imageHeight: 0 };
       } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? error;
         lastError = error;
         if (attempt < 2) await this.sleeper(1000 * 2 ** attempt);
       }

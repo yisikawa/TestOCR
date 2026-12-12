@@ -101,7 +101,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   const preparedSlugRef = useRef<string | null>(null);
   const prefetchedRef = useRef<string | null>(null);
   const pendingStepRef = useRef<{ timer: number; target: number; seekLastPart: boolean } | null>(null);
-  const desiredStepRef = useRef<{ target: number; seekLastPart: boolean } | null>(null);
+  const prepareAbortRef = useRef<AbortController | null>(null);
 
   const totalPages = Number(book?.totalPages ?? 0) || 0;
   const bookSlug = book ? (book.slug ?? "current") : null;
@@ -173,6 +173,9 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
       const audio = audioRef.current;
       const total = totalPagesRef.current;
       if (!audio || !total) return;
+      prepareAbortRef.current?.abort();
+      const controller = new AbortController();
+      prepareAbortRef.current = controller;
       const pageNo = clampPage(page, total);
       const token = ++tokenRef.current;
       lastRequestRef.current = { page, position, autoplay, seekLastPart };
@@ -184,7 +187,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
       setPreparing(true);
       if (!audio.paused) audio.pause();
       try {
-        const prepared = await preparePage(pageNo);
+        const prepared = await preparePage(pageNo, false, controller.signal);
         if (token !== tokenRef.current) return;
         const nextSentences = prepared.sentences ?? [];
         const nextImages = Array.isArray(prepared.images) ? prepared.images : [];
@@ -218,10 +221,11 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
         };
         audio.src = prepared.audioUrl;
       } catch (err) {
-        if (token !== tokenRef.current) return;
+        if (token !== tokenRef.current || controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
         setSentenceText("");
       } finally {
+        if (prepareAbortRef.current === controller) prepareAbortRef.current = null;
         if (token === tokenRef.current) setPreparing(false);
       }
     },
@@ -235,7 +239,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
     if (bookSlug === null || preparedSlugRef.current === bookSlug) return;
     cancelPendingStep();
-    desiredStepRef.current = null;
+    prepareAbortRef.current?.abort();
     save();
     preparedSlugRef.current = bookSlug;
     slugRef.current = bookSlug;
@@ -265,16 +269,10 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     void prepareAndPlay(saved.page, saved.position, true);
   }, [book, bookSlug, prepareAndPlay, save, cancelPendingStep]);
 
-  // Jump to the last requested page once the in-flight prepare finishes.
-  useEffect(() => {
-    if (preparing) return;
-    const desired = desiredStepRef.current;
-    if (desired === null) return;
-    desiredStepRef.current = null;
-    void prepareAndPlay(desired.target, 0, true, desired.seekLastPart);
-  }, [preparing, prepareAndPlay]);
-
-  useEffect(() => () => cancelPendingStep(), [cancelPendingStep]);
+  useEffect(() => () => {
+    cancelPendingStep();
+    prepareAbortRef.current?.abort();
+  }, [cancelPendingStep]);
 
   // Warm the next page once the current page is ready, so auto-advance does
   // not start from a cold image/OCR/TTS pipeline. The request is fire-and-forget;
@@ -345,6 +343,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     const handleEnded = () => {
       setPlaying(false);
       if (!autoAdvanceRef.current) return;
+      if (pendingStepRef.current !== null) return;
       if (!preparingRef.current && loadedPageRef.current < totalPagesRef.current) {
         void prepareAndPlay(loadedPageRef.current + 1, 0, true);
       }
@@ -396,17 +395,25 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
     const total = totalPagesRef.current;
     if (total <= 0) return;
-    const base = pendingStepRef.current?.target ?? desiredStepRef.current?.target ?? current;
+    const base = pendingStepRef.current?.target ?? current;
     const pageTarget = clampPage(base + direction, total);
-    if (pageTarget === current && pendingStepRef.current === null && desiredStepRef.current === null) return;
+    if (pageTarget === current && pendingStepRef.current === null) return;
     const seekLastPart = direction < 0;
+
+    // Prioritise the requested page: show its number immediately, stop the
+    // current reading, and cancel the prepare that is no longer wanted.
+    const audio = audioRef.current;
+    if (audio && !audio.paused) audio.pause();
+    setCurrent(pageTarget);
+    setPageInput(String(pageTarget));
+    setSentenceText("準備中…");
+    setError(null);
+    setImageError(false);
+    setPreparing(true);
+    prepareAbortRef.current?.abort();
+    tokenRef.current += 1;
+
     cancelPendingStep();
-    if (preparingRef.current) {
-      // A prepare is already running. Remember only the latest target and jump
-      // there when it finishes, instead of queueing every intermediate page.
-      desiredStepRef.current = { target: pageTarget, seekLastPart };
-      return;
-    }
     const timer = window.setTimeout(() => {
       pendingStepRef.current = null;
       void prepareAndPlay(pageTarget, 0, true, seekLastPart);
@@ -419,11 +426,19 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
       setPageInput(String(current));
       return;
     }
-    if (preparingRef.current) {
-      desiredStepRef.current = { target: clampPage(page, totalPagesRef.current), seekLastPart: false };
-      return;
-    }
-    void prepareAndPlay(page, 0, true);
+    const target = clampPage(page, totalPagesRef.current);
+    const audio = audioRef.current;
+    if (audio && !audio.paused) audio.pause();
+    setCurrent(target);
+    setPageInput(String(target));
+    setSentenceText("準備中…");
+    setError(null);
+    setImageError(false);
+    setPreparing(true);
+    prepareAbortRef.current?.abort();
+    tokenRef.current += 1;
+    cancelPendingStep();
+    void prepareAndPlay(target, 0, true);
   };
 
   const retry = () => {

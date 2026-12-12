@@ -4,6 +4,7 @@ import { mkdir, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { combineSignals } from "./abort.js";
 import type { M0Config } from "./config.js";
 import { TTS_VERSION } from "./fingerprint.js";
 import type { Sentence } from "./text.js";
@@ -33,7 +34,7 @@ export function sentenceCacheKey(profileHash: string, text: string, config: M0Co
 
 export interface TtsEngine {
   name: string;
-  synthesize(text: string, textLang: string, profile: VoiceProfile, outWavPath: string): Promise<void>;
+  synthesize(text: string, textLang: string, profile: VoiceProfile, outWavPath: string, signal?: AbortSignal): Promise<void>;
 }
 
 export function validateWav(buffer: Buffer): void {
@@ -48,7 +49,7 @@ export class GptSovitsEngine implements TtsEngine {
     private readonly sleeper: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   ) {}
 
-  async synthesize(text: string, textLang: string, profile: VoiceProfile, outWavPath: string): Promise<void> {
+  async synthesize(text: string, textLang: string, profile: VoiceProfile, outWavPath: string, signal?: AbortSignal): Promise<void> {
     const endpoint = this.config.gptSovitsEndpoint.replace(/\/+$/, "");
     const body = {
       text, text_lang: textLang, ref_audio_path: resolve(profile.referenceWav), prompt_text: profile.promptText, prompt_lang: profile.promptLang,
@@ -56,18 +57,21 @@ export class GptSovitsEngine implements TtsEngine {
     };
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      signal?.throwIfAborted();
       try {
         const response = await this.fetchImpl(`${endpoint}/tts`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          signal: AbortSignal.timeout(this.config.gptSovitsTimeoutMs),
+          signal: combineSignals(this.config.gptSovitsTimeoutMs, signal),
         });
         if (!response.ok) throw new Error(`GPT-SoVITS returned ${response.status}`);
         const wav = Buffer.from(await response.arrayBuffer());
         validateWav(wav);
+        signal?.throwIfAborted();
         await mkdir(dirname(outWavPath), { recursive: true });
         writeFileSync(outWavPath, wav);
         return;
       } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? error;
         lastError = error;
         if (attempt < 2) await this.sleeper(1000 * 2 ** attempt);
       }
@@ -131,6 +135,7 @@ export interface SynthesizeChapterOptions {
   audioDir: string;
   timingsDir: string;
   fingerprint: string;
+  signal?: AbortSignal;
 }
 
 export interface ChapterTiming { index: number; text: string; ttsText: string; language: string; startMs: number; endMs: number }
@@ -148,6 +153,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   await mkdir(cacheDir, { recursive: true }); await mkdir(audioDir, { recursive: true }); await mkdir(timingsDir, { recursive: true });
   const files: Array<{ path: string; durationMs: number; pauseMs: number }> = [];
   for (let index = 0; index < sentences.length; index += 1) {
+    options.signal?.throwIfAborted();
     const sentence = sentences[index]!;
     const key = sentenceCacheKey(profile.hash, sentence.ttsText, config);
     const mp3 = join(cacheDir, `${key}.mp3`);
@@ -155,7 +161,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
     const assemblyWav = join(cacheDir, `${key}.asm.wav`);
     if (!existsSync(assemblyWav)) {
       if (!existsSync(mp3)) {
-        if (!existsSync(rawWav)) await engine.synthesize(sentence.ttsText, sentence.language === "en" ? "en" : "ja", profile, rawWav);
+        if (!existsSync(rawWav)) await engine.synthesize(sentence.ttsText, sentence.language === "en" ? "en" : "ja", profile, rawWav, options.signal);
         // Normalize to the chapter's PCM format so assembly and timings share a sample-accurate source.
         await normalizeWav(rawWav, assemblyWav, config);
       } else {
