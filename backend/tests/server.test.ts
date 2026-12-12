@@ -29,7 +29,7 @@ describe("server", () => {
     const frontendDir = join(dir, "frontend");
     writeFrontend(frontendDir);
 
-    let book: BookSummary = { slug: "b1", title: "吾輩は猫である", totalPages: 10 };
+    let book: BookSummary = { slug: "b1", path: "Books/既存.pdf", title: "吾輩は猫である", totalPages: 10 };
     let activeAudioDir = audioDir;
     const driveFiles: DriveSearchFile[] = [
       { path: "Books/本.pdf", name: "本.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z", slug: "本-0123abcd" },
@@ -58,13 +58,13 @@ describe("server", () => {
       selectBook: async (path) => {
         if (path !== "Books/本.pdf") return null;
         activeAudioDir = secondAudioDir;
-        book = { slug: "b2", title: "本2", totalPages: 5 };
+        book = { slug: "b2", path, title: "本2", totalPages: 5 };
         return book;
       },
     });
     await app.ready();
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "ok" });
-    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b1", title: "吾輩は猫である", totalPages: 10 });
+    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b1", path: "Books/既存.pdf", title: "吾輩は猫である", totalPages: 10 });
     const prepare = await app.inject({ method: "POST", url: "/api/pages/1/prepare", headers: { "content-type": "application/json" }, payload: {} });
     expect(prepare.statusCode).toBe(200);
     expect(prepare.json()).toEqual({
@@ -122,8 +122,8 @@ describe("server", () => {
     expect((await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/別.pdf" } })).statusCode).toBe(404);
     const select = await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/本.pdf" } });
     expect(select.statusCode).toBe(200);
-    expect(select.json()).toEqual({ slug: "b2", title: "本2", totalPages: 5 });
-    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b2", title: "本2", totalPages: 5 });
+    expect(select.json()).toEqual({ slug: "b2", path: "Books/本.pdf", title: "本2", totalPages: 5 });
+    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b2", path: "Books/本.pdf", title: "本2", totalPages: 5 });
 
     // The routes read the current book and audio directory on every request.
     expect((await app.inject({ method: "POST", url: "/api/pages/6/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);

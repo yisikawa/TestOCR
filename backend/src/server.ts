@@ -23,10 +23,12 @@ const PageSchema = Type.Object({
   pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(),
   sentences: Type.Array(SentenceSchema), images: Type.Array(ImageSchema),
 });
-const BookSchema = Type.Object({ slug: Type.String(), title: Type.String(), totalPages: Type.Number() });
+const BookSchema = Type.Object({
+  slug: Type.String(), path: Type.Optional(Type.String()), title: Type.String(), totalPages: Type.Number(),
+});
 const ErrorSchema = Type.Object({ error: Type.String() });
 
-export interface BookSummary { slug: string; title: string; totalPages: number }
+export interface BookSummary { slug: string; path?: string; title: string; totalPages: number }
 export interface DriveSearchFile { path: string; name: string; size: number; modifiedAt: string; slug: string }
 
 export interface BuildServerOptions {

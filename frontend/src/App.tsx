@@ -57,6 +57,7 @@ export default function App() {
               onSelect={onSelect}
               onBack={() => setView("player")}
               currentSlug={book.slug}
+              currentPath={book.path}
               visible={view === "library"}
             />
           </div>

@@ -74,6 +74,31 @@ describe("LibraryScreen", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("marks the current book by its Drive path even when the slug differs", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce([
+      { path: "Books/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z", slug: "本-0123abcd" },
+    ]);
+    const onSelect = vi.fn();
+    render(
+      <LibraryScreen
+        onSelect={onSelect}
+        onBack={() => {}}
+        currentSlug="ai-agent-book"
+        currentPath="Books/本.pdf"
+      />,
+    );
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+
+    const row = screen.getByRole("button", { name: /本\.pdf/ }) as HTMLButtonElement;
+    expect(screen.getByText("再生中")).toBeTruthy();
+    expect(row.disabled).toBe(true);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(row);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("keeps the name-base fallback when the server omits the slug", async () => {
     render(<LibraryScreen onSelect={() => {}} onBack={() => {}} currentSlug="本-0123abcd" />);
     submitSearch("本");

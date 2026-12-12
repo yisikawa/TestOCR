@@ -35,6 +35,18 @@ export function parsePages(value: string): number[] {
 }
 
 async function readJson<T>(path: string): Promise<T> { return JSON.parse(await readFile(path, "utf8")) as T; }
+
+async function readDrivePath(dir: string): Promise<string | undefined> {
+  const drivePath = join(dir, "drive.json");
+  if (!existsSync(drivePath)) return undefined;
+  try {
+    const drive = await readJson<{ path?: unknown }>(drivePath);
+    return typeof drive.path === "string" ? drive.path : undefined;
+  } catch {
+    // A missing or corrupt drive.json must not prevent serving the book.
+    return undefined;
+  }
+}
 function pad(pageNo: number): string { return String(pageNo).padStart(4, "0"); }
 
 export async function ensurePageOcr(
@@ -539,7 +551,7 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number, lang: stri
   console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${page.sentences.length}`);
 }
 
-interface CurrentBook { slug: string; dir: string; info: PdfInfo; state: TextState }
+interface CurrentBook { slug: string; path?: string; dir: string; info: PdfInfo; state: TextState }
 
 function slugForFile(file: DriveFile): string {
   const base = file.name
@@ -554,7 +566,7 @@ function slugForFile(file: DriveFile): string {
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await ensurePagesInfo(config, dir, lang);
-  let current: CurrentBook = { slug, dir, info, state: await loadTextState(dir, info) };
+  let current: CurrentBook = { slug, path: await readDrivePath(dir), dir, info, state: await loadTextState(dir, info) };
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
   let queue: Promise<unknown> = Promise.resolve();
@@ -642,8 +654,8 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         ? await ensurePagesInfo(config, nextDir, lang)
         : await analyzeBook(config, nextDir, lang);
       const nextState = await loadTextState(nextDir, nextInfo);
-      current = { slug: nextSlug, dir: nextDir, info: nextInfo, state: nextState };
-      return { slug: current.slug, title: current.state.title, totalPages: current.info.pageCount };
+      current = { slug: nextSlug, path: file.path, dir: nextDir, info: nextInfo, state: nextState };
+      return { slug: current.slug, path: current.path, title: current.state.title, totalPages: current.info.pageCount };
     });
     queue = run.then(() => undefined, () => undefined);
     return run;
@@ -660,7 +672,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   const frontendRoot = defaultFrontendRoot();
   if (!existsSync(frontendRoot)) throw new Error("frontend/dist が見つかりません。frontend で npm run build を実行してください");
   const app = buildServer({
-    getBook: () => ({ slug: current.slug, title: current.state.title, totalPages: current.info.pageCount }),
+    getBook: () => ({ slug: current.slug, path: current.path, title: current.state.title, totalPages: current.info.pageCount }),
     getAudioDir: () => join(current.dir, "audio"),
     resolvePageImage: (pageNo, part) => resolvePageImage(current.dir, current.info, pageNo, part),
     preparePage,

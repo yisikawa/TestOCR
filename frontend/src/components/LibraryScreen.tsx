@@ -13,6 +13,7 @@ export interface LibraryScreenProps {
   onSelect: (book: BookInfo) => void;
   onBack: () => void;
   currentSlug?: string;
+  currentPath?: string;
   visible?: boolean;
 }
 
@@ -43,14 +44,15 @@ function slugBase(name: string): string {
   return base || "book";
 }
 
-function isCurrentFile(file: DriveFile, currentSlug?: string): boolean {
+function isCurrentFile(file: DriveFile, currentSlug?: string, currentPath?: string): boolean {
+  if (currentPath && file.path === currentPath) return true;
   if (!currentSlug) return false;
   if (file.slug) return file.slug === currentSlug;
   const base = slugBase(file.name);
   return currentSlug === base || currentSlug.startsWith(`${base}-`);
 }
 
-export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }: LibraryScreenProps) {
+export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visible = true }: LibraryScreenProps) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<SearchStatus>("idle");
   const [files, setFiles] = useState<DriveFile[]>([]);
@@ -193,7 +195,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
   const openDialog = (file: DriveFile, trigger: HTMLElement) => {
     // The current book's row is disabled; guard here too so no path opens the
     // stop-and-switch dialog for the book that is already playing.
-    if (isCurrentFile(file, currentSlug)) return;
+    if (isCurrentFile(file, currentSlug, currentPath)) return;
     triggerRef.current = trigger;
     setSelectError(null);
     setPendingFile(file);
@@ -296,7 +298,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
           <>
             <ul aria-label="検索結果" className="flex flex-col gap-2">
               {files.map((file) => {
-                const current = isCurrentFile(file, currentSlug);
+                const current = isCurrentFile(file, currentSlug, currentPath);
                 return (
                   <li key={file.path}>
                     <button

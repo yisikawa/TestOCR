@@ -1,5 +1,6 @@
 export interface BookInfo {
   slug?: string;
+  path?: string;
   title: string;
   totalPages: number;
 }
