@@ -14,7 +14,7 @@
 
 Google Drive の PDF をローカルに取得し、ローカル OCR でテキスト化し、GPT-SoVITS でページ単位の音声を生成して、スマホのプレイヤーで聴く。ページ半分の画像を再生中に表示する。
 
-現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。フロントエンドのメニュー・Drive 検索・本選択は 2026-12-12 に実装済み。残るのはスマホ実機確認と、Wake Lock・音声エラー時の再試行のフォローアップ（§11）。
+現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。フロントエンドのメニュー・Drive のフォルダ閲覧・検索・本選択は 2026-12-12 に実装済み。残るのはスマホ実機確認と、Wake Lock・音声エラー時の再試行のフォローアップ（§11）。
 
 ## 2. 全体像
 
@@ -154,8 +154,9 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /api/book` | `{slug, title, totalPages, path?}`。`path` は `drive.json` の Drive パス（ない場合は省略） |
-| `GET /api/drive/search?q=` | `M0_GDRIVE_ROOT` 配下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `{"files":[]}`、rclone 失敗は 500 |
-| `POST /api/books/select` | `{path}` を受け、rclone で取得・検証・`drive.json` 保存・解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返す。パス欠落 400、未発見 404、失敗 500 |
+| `GET /api/drive/folders?path=` | 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name,path}]}` で返す。`path` 未指定・空文字は Drive ルート（`path:""`、`parent:null`、ルート直下の `folders`）。パスは `/` 区切りに正規化し、`..` は 400。rclone 失敗は 500 |
+| `GET /api/drive/search?q=&folder=` | 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`folder` 省略時は `M0_GDRIVE_ROOT` 配下、空文字は Drive 全体、`..` は 400。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `{"files":[]}`、rclone 失敗は 500 |
+| `POST /api/books/select` | `{path}` を受け、指定パスの親フォルダのみを rclone で列挙して完全一致を検証し、取得・検証・`drive.json` 保存・解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返す。`M0_GDRIVE_ROOT` 外のパスも選択できる。パス欠落 400、未発見 404、失敗 500 |
 | `POST /api/pages/:page/prepare` | ページの画像・音声・文を遅延生成して返す |
 | `GET /api/pages/:page/image/:part` | ページ半分 JPEG（`part` 0/1、404 あり、`Cache-Control: private, max-age=3600`） |
 | `GET /audio/:page.mp3` | ページ音声（Range 対応、`Cache-Control: private, max-age=31536000, immutable`） |
@@ -186,8 +187,9 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 - メニュー・Drive 検索・本選択は実装済み（2026-12-12）。設計: `specs/2026-12-12-frontend-menu-and-library-design.md`
 - 画面: ルーターは使わず `view: "player" | "library"` で切り替える。Player と Library は両方マウントしたまま `hidden` で表示を切り替え、音声要素と検索状態を維持する
 - メニュー: ハンバーガーボタン（☰）でボトムシートを開く。項目は「本を選ぶ」、表示設定（文字サイズ 小/中/大、画像の高さ 50/60/70vh、テキスト表示 ON/OFF）、自動次ページ送り ON/OFF、「この本の情報」（タイトル・ページ・slug）、閉じる。背景タップと Esc で閉じ、フォーカストラップ・`role="dialog"`・`aria-modal="true"` を持つ
-- 本選択: メニューの「本を選ぶ」で Library を開く。検索語を入力すると 300ms デバウンスで `GET /api/drive/search?q=` を呼び、結果（ファイル名・サイズ・更新日）を表示する。現在の本は「再生中」表示で選択不可。別の本を選ぶと確認ダイアログが出て、`POST /api/books/select` の実行中は「準備中…」、成功で Player に戻りその本の保存位置から再生する。検索結果は最大50件で、50件時は絞り込みを促す
-- レイアウト: タイトル（小さめ、右に ☰）→ 進捗 → ページ画像（既定 `max-height: 70vh`、設定で 50/60/70）→ 現在文（設定で文字サイズ・表示 ON/OFF）→ 操作列
+- 本選択: メニューの「本を選ぶ」で Library を開く。検索フォルダ（初期は Drive ルート）をたどって対象を決め、検索語を入力すると 300ms デバウンスで `GET /api/drive/search?q=&folder=` を呼び、現在のフォルダ以下の結果（ファイル名・サイズ・更新日）を表示する。現在の本は「再生中」表示で選択不可。別の本を選ぶと確認ダイアログが出て、`POST /api/books/select` の実行中は「準備中…」、成功で Player に戻りその本の保存位置から再生する。検索結果は最大50件で、50件時は絞り込みを促す
+- フォルダ閲覧: Library は `GET /api/drive/folders?path=` で現在のフォルダ直下のサブフォルダを取得し、タップで下へ、「上へ」で親へ移動する。現在のパスは「検索フォルダ: Drive / Doc / 2024books」のように表示する。フォルダ移動時は検索語・結果・エラーをクリアする。取得中は「フォルダを読み込み中…」、失敗時はエラーと「再試行」、0件は「サブフォルダはありません」を表示し、取得に失敗しても現在のフォルダで検索できる
+- レイアウト: ヘッダーは左に ☰ メニュー、中央にタイトル（小さめ、折り返し可）、右に `Page N / totalPages`（半ページは `（1/2）` を併記）→ ページ画像（既定 `max-height: 70vh`、設定で 50/60/70）→ 現在文（設定で文字サイズ・表示 ON/OFF）→ 操作列
 - 操作: チャプタースキップアイコン（前へ・次へ）/ 再生・一時停止アイコン / 速度（0.75・1.0・1.25・1.5）/ ページ番号（3桁入力）
 - 前へ / 次へ は半ページ（`sentences[].part`）単位: 同一ページ内で次の半ページへシークし、端では前後ページへ移動（前ページへ戻るときは最後の半ページから再生）。`part` が付かないページではページ単位。進捗表示に `（1/2）` を併記
 - ±15秒の画面ボタンはない。MediaSession の `seekbackward` / `seekforward`（15秒）は残存
@@ -251,6 +253,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | **本文書（design-overview）** | 現行システムの唯一の正 | 現行 |
 | `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **実装済み（2026-12-12）**。§7.2 と実装が対応 |
 | `specs/2026-12-12-frontend-menu-and-library-design.md` | メニュー・Drive 検索・本選択の設計 | **実装済み（2026-12-12）**。フォローアップ: Wake Lock、音声エラー時の再試行 |
+| `specs/2026-12-12-library-folder-hierarchy-design.md` | Library のフォルダ階層ナビゲーションとプレイヤーヘッダー配置の設計 | **実装済み（2026-12-12）**。§5・§6 と実装が対応 |
 | `audits/2026-12-11-*.md` | 2026-12-11 の整合性監査 | 監査記録 |
 
 2026-12-11 の整理で、旧設計書（v1・v2・M0R・ローカルOCR・ページ画像表示）と完了済み計画は削除した。内容は Git 履歴と本文書に集約している。
@@ -276,8 +279,9 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
   - ハンバーガーメニューの項目
   - Google Drive の検索・結果表示
   - 対象本の選択（本ごとの再生位置を含む）
+- 2026-12-12: Library のフォルダ階層ナビゲーション（Drive ルートからのフォルダ移動・検索フォルダの指定）と、プレイヤーヘッダーの配置変更（メニュー左上・ページ表示右）を実装した（設計: `specs/2026-12-12-library-folder-hierarchy-design.md`）
 - **未実装のフォローアップ**: Screen Wake Lock（画面スリープ防止）、音声エラー時のメッセージ表示・再試行（文領域のメッセージと再生ボタンによる再試行。音声要素の `error` 監視）
-- **スマホ実機確認（iPhone Safari / ホーム画面）はユーザー確認待ち**。自動テストとビルドは 2026-12-12 に成功している
+- **スマホ実機確認（iPhone Safari / ホーム画面、フォルダ移動・本の選択を含む）はユーザー確認待ち**。自動テストとビルドは 2026-12-12 に成功している
 
 ## 12. 変更時のチェックリスト
 
