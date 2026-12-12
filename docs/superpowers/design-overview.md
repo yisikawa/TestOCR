@@ -14,7 +14,7 @@
 
 Google Drive の PDF をローカルに取得し、ローカル OCR でテキスト化し、GPT-SoVITS でページ単位の音声を生成して、スマホのプレイヤーで聴く。ページ半分の画像を再生中に表示する。
 
-現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。フロントエンドのメニュー・Drive 検索・本選択は 2026-12-12 に実装済み。残るのはスマホ実機確認と Wake Lock のフォローアップ（§11）。
+現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。フロントエンドのメニュー・Drive 検索・本選択は 2026-12-12 に実装済み。残るのはスマホ実機確認と、Wake Lock・音声エラー時の再試行のフォローアップ（§11）。
 
 ## 2. 全体像
 
@@ -154,7 +154,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /api/book` | `{slug, title, totalPages, path?}`。`path` は `drive.json` の Drive パス（ない場合は省略） |
-| `GET /api/drive/search?q=` | `M0_GDRIVE_ROOT` 配下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `[]`、rclone 失敗は 500 |
+| `GET /api/drive/search?q=` | `M0_GDRIVE_ROOT` 配下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `{"files":[]}`、rclone 失敗は 500 |
 | `POST /api/books/select` | `{path}` を受け、rclone で取得・検証・`drive.json` 保存・解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返す。パス欠落 400、未発見 404、失敗 500 |
 | `POST /api/pages/:page/prepare` | ページの画像・音声・文を遅延生成して返す |
 | `GET /api/pages/:page/image/:part` | ページ半分 JPEG（`part` 0/1、404 あり、`Cache-Control: private, max-age=3600`） |
@@ -194,7 +194,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 - 画像: `prepare` 応答の `images` を全件先読みし、現在文の `part` が変わったときだけ差し替え。読み込み失敗時は画像を隠して音声・テキストを継続
 - 再生位置: 本ごとに `localStorage` キー `m0:progress:<slug>` へ `{page, position}` を保存。10秒ごと・一時停止時・`pagehide` 時。旧キー `m0` は slug 判明時に `m0:progress:<slug>` へ自動移行して削除。表示・再生設定は `m0:settings`、速度は `m0:speed` に保存
 - ページ終了で次ページへ自動送り（設定で ON/OFF、既定 ON）。準備失敗時はエラーと「再試行」を表示
-- Wake Lock（画面スリープ防止）は未実装。フォローアップとする
+- Wake Lock（画面スリープ防止）と、音声エラー時のメッセージ表示・再試行（音声要素の `error` 監視）は未実装。フォローアップとする
 - PWA: `frontend/public/manifest.json`（`display: standalone`）と `apple-mobile-web-app-*` meta。サービスワーカー・オフライン再生は未実装
 - 注: 旧 v2（Git 履歴）のプレイヤー要件（0.5〜3.0倍、±15秒ボタン等）とは異なる
 
@@ -250,7 +250,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 |---|---|---|
 | **本文書（design-overview）** | 現行システムの唯一の正 | 現行 |
 | `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **実装済み（2026-12-12）**。§7.2 と実装が対応 |
-| `specs/2026-12-12-frontend-menu-and-library-design.md` | メニュー・Drive 検索・本選択の設計 | **実装済み（2026-12-12）**。Wake Lock はフォローアップ |
+| `specs/2026-12-12-frontend-menu-and-library-design.md` | メニュー・Drive 検索・本選択の設計 | **実装済み（2026-12-12）**。フォローアップ: Wake Lock、音声エラー時の再試行 |
 | `audits/2026-12-11-*.md` | 2026-12-11 の整合性監査 | 監査記録 |
 
 2026-12-11 の整理で、旧設計書（v1・v2・M0R・ローカルOCR・ページ画像表示）と完了済み計画は削除した。内容は Git 履歴と本文書に集約している。
@@ -276,7 +276,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
   - ハンバーガーメニューの項目
   - Google Drive の検索・結果表示
   - 対象本の選択（本ごとの再生位置を含む）
-- **未実装のフォローアップ**: Screen Wake Lock（画面スリープ防止）。計画上の未実装項目はこれのみ
+- **未実装のフォローアップ**: Screen Wake Lock（画面スリープ防止）、音声エラー時のメッセージ表示・再試行（文領域のメッセージと再生ボタンによる再試行。音声要素の `error` 監視）
 - **スマホ実機確認（iPhone Safari / ホーム画面）はユーザー確認待ち**。自動テストとビルドは 2026-12-12 に成功している
 
 ## 12. 変更時のチェックリスト
