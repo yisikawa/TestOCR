@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LibraryScreen } from "../src/components/LibraryScreen";
+import { searchDrive, selectBook } from "../src/lib/api";
+
+vi.mock("../src/lib/api", () => ({
+  searchDrive: vi.fn(async () => [
+    { path: "Books/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z" },
+  ]),
+  selectBook: vi.fn(async () => ({ slug: "b1", title: "本", totalPages: 10 })),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.mocked(searchDrive).mockClear();
+  vi.mocked(selectBook).mockClear();
+});
+
+function submitSearch(query: string) {
+  fireEvent.change(screen.getByLabelText("検索"), { target: { value: query } });
+  fireEvent.click(screen.getByRole("button", { name: "検索" }));
+}
+
+describe("LibraryScreen", () => {
+  it("searches and selects a book", async () => {
+    const onSelect = vi.fn();
+    render(<LibraryScreen onSelect={onSelect} onBack={() => {}} />);
+    submitSearch("本");
+    expect(await screen.findByText("本.pdf")).toBeTruthy();
+    expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText("本.pdf"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "この本を選ぶ" }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1));
+    expect(selectBook).toHaveBeenCalledWith("Books/本.pdf");
+    expect(onSelect).toHaveBeenCalledWith({ slug: "b1", title: "本", totalPages: 10 });
+  });
+
+  it("calls onBack from the back button", () => {
+    const onBack = vi.fn();
+    render(<LibraryScreen onSelect={() => {}} onBack={onBack} />);
+    fireEvent.click(screen.getByRole("button", { name: "戻る" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the current book and can cancel the dialog", async () => {
+    const onSelect = vi.fn();
+    render(<LibraryScreen onSelect={onSelect} onBack={() => {}} currentSlug="本-0123abcd" />);
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+    expect(screen.getByText("再生中")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("本.pdf"));
+    expect(screen.getByText(/再生を停止して本を切り替えます/)).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByText("本.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not search on an empty query", () => {
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    fireEvent.change(screen.getByLabelText("検索"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    expect(searchDrive).not.toHaveBeenCalled();
+    expect(screen.getByText(/本の名前で検索/)).toBeTruthy();
+  });
+
+  it("shows a search error and retries", async () => {
+    vi.mocked(searchDrive).mockRejectedValueOnce(new Error("ネットワークエラー"));
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("本");
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/ネットワークエラー/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "再試行" }));
+    await screen.findByText("本.pdf");
+    expect(searchDrive).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows an empty result message", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce([]);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("存在しない");
+    expect(await screen.findByText("見つかりません")).toBeTruthy();
+  });
+
+  it("keeps the dialog open with an error and retries selection", async () => {
+    vi.mocked(selectBook).mockRejectedValueOnce(new Error("準備できません"));
+    const onSelect = vi.fn();
+    render(<LibraryScreen onSelect={onSelect} onBack={() => {}} />);
+    submitSearch("本");
+
+    fireEvent.click(await screen.findByText("本.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "この本を選ぶ" }));
+
+    const retry = await screen.findByRole("button", { name: "再試行" });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/準備できません/)).toBeTruthy();
+
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith({ slug: "b1", title: "本", totalPages: 10 }),
+    );
+    expect(selectBook).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps results at 50 and asks to narrow the search", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce(
+      Array.from({ length: 60 }, (_, index) => ({
+        path: `Books/${index}.pdf`,
+        name: `${index}.pdf`,
+        size: 1024,
+        modifiedAt: "2026-12-10T12:34:56Z",
+      })),
+    );
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("pdf");
+
+    await screen.findByText("0.pdf");
+    expect(screen.getAllByRole("listitem")).toHaveLength(50);
+    expect(screen.getByText(/絞り込んでください/)).toBeTruthy();
+  });
+});

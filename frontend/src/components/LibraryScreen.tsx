@@ -1,0 +1,355 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { searchDrive, selectBook, type DriveFile } from "../lib/api";
+import { formatBytes, formatDate } from "../lib/format";
+import type { BookInfo } from "../player";
+
+export interface LibraryScreenProps {
+  onSelect: (book: BookInfo) => void;
+  onBack: () => void;
+  currentSlug?: string;
+}
+
+type SearchStatus = "idle" | "loading" | "error" | "results";
+
+const MAX_RESULTS = 50;
+const DEBOUNCE_MS = 300;
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusable(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Mirrors the backend's slug base (`slugForFile` in cli.ts): the file name
+// without ".pdf", non-letter/number runs replaced by "-", trimmed and capped.
+function slugBase(name: string): string {
+  const base = name
+    .replace(/\.pdf$/i, "")
+    .replace(/[^\p{L}\p{N}-]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return base || "book";
+}
+
+function isCurrentFile(file: DriveFile, currentSlug?: string): boolean {
+  if (!currentSlug) return false;
+  const base = slugBase(file.name);
+  return currentSlug === base || currentSlug.startsWith(`${base}-`);
+}
+
+export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenProps) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<SearchStatus>("idle");
+  const [files, setFiles] = useState<DriveFile[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<DriveFile | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectError, setSelectError] = useState<string | null>(null);
+
+  const searchIdRef = useRef(0);
+  const debounceRef = useRef<number | null>(null);
+  const selectingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
+  const runSearch = useCallback(
+    async (raw: string) => {
+      cancelDebounce();
+      const trimmed = raw.trim();
+      const requestId = ++searchIdRef.current;
+      if (!trimmed) {
+        setFiles([]);
+        setTruncated(false);
+        setSearchError(null);
+        setStatus("idle");
+        return;
+      }
+      setStatus("loading");
+      setSearchError(null);
+      setTruncated(false);
+      try {
+        const found = await searchDrive(trimmed);
+        if (requestId !== searchIdRef.current) return;
+        const safe = Array.isArray(found) ? found : [];
+        setFiles(safe.slice(0, MAX_RESULTS));
+        setTruncated(safe.length > MAX_RESULTS);
+        setStatus("results");
+      } catch (error) {
+        if (requestId !== searchIdRef.current) return;
+        setFiles([]);
+        setSearchError(errorMessage(error));
+        setStatus("error");
+      }
+    },
+    [cancelDebounce],
+  );
+
+  useEffect(() => {
+    cancelDebounce();
+    if (!query.trim()) {
+      // Clearing the field abandons any in-flight request and returns to idle.
+      searchIdRef.current += 1;
+      setFiles([]);
+      setTruncated(false);
+      setSearchError(null);
+      setStatus("idle");
+      return;
+    }
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      void runSearch(query);
+    }, DEBOUNCE_MS);
+    return cancelDebounce;
+  }, [query, cancelDebounce, runSearch]);
+
+  // Focus the primary action when the dialog opens and after a failed attempt
+  // (the disabled button loses focus while the request is in flight).
+  useEffect(() => {
+    if (pendingFile && !selecting) {
+      confirmRef.current?.focus();
+    }
+  }, [pendingFile, selecting]);
+
+  const closeDialog = useCallback(() => {
+    setPendingFile(null);
+    setSelectError(null);
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
+
+  const openDialog = (file: DriveFile, trigger: HTMLElement) => {
+    triggerRef.current = trigger;
+    setSelectError(null);
+    setPendingFile(file);
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (status === "loading") return;
+    void runSearch(query);
+  };
+
+  const handleConfirm = async () => {
+    if (!pendingFile || selectingRef.current) return;
+    selectingRef.current = true;
+    setSelecting(true);
+    setSelectError(null);
+    try {
+      const book = await selectBook(pendingFile.path);
+      selectingRef.current = false;
+      setSelecting(false);
+      closeDialog();
+      onSelect(book);
+    } catch (error) {
+      selectingRef.current = false;
+      setSelecting(false);
+      setSelectError(errorMessage(error));
+    }
+  };
+
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!selectingRef.current) closeDialog();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusables = getFocusable(dialog);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const inside =
+      active instanceof HTMLElement && dialog.contains(active) && active !== dialog;
+    if (event.shiftKey) {
+      if (!inside || active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!inside || active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  return (
+    <section className="min-h-dvh bg-slate-950 text-slate-50">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <header className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-11 min-w-16 rounded-lg bg-slate-800 px-4 font-medium text-slate-100 transition active:bg-slate-700"
+          >
+            戻る
+          </button>
+          <h1 className="text-lg font-semibold">本を選ぶ</h1>
+        </header>
+
+        <form role="search" onSubmit={handleSubmit} className="flex gap-2">
+          <input
+            aria-label="検索"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="ファイル名で検索"
+            autoFocus
+            className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 text-base text-slate-50 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={status === "loading"}
+            className="min-h-11 min-w-16 rounded-lg bg-indigo-600 px-4 font-medium text-white transition active:bg-indigo-500 disabled:opacity-50"
+          >
+            検索
+          </button>
+        </form>
+
+        {status === "loading" ? (
+          <p role="status" className="text-sm text-slate-400">
+            検索中…
+          </p>
+        ) : null}
+
+        {status === "idle" ? (
+          <p className="text-sm text-slate-400">本の名前で検索してください</p>
+        ) : null}
+
+        {status === "error" ? (
+          <div role="alert" className="rounded-lg bg-slate-900 p-3 text-sm text-red-300">
+            <p>検索に失敗しました: {searchError}</p>
+            <button
+              type="button"
+              onClick={() => void runSearch(query)}
+              className="mt-2 min-h-11 rounded-lg bg-slate-700 px-4 font-medium text-slate-50 transition active:bg-slate-600"
+            >
+              再試行
+            </button>
+          </div>
+        ) : null}
+
+        {status === "results" && files.length === 0 ? (
+          <p role="status" className="text-sm text-slate-400">
+            見つかりません
+          </p>
+        ) : null}
+
+        {status === "results" && files.length > 0 ? (
+          <>
+            <ul aria-label="検索結果" className="flex flex-col gap-2">
+              {files.map((file) => (
+                <li key={file.path}>
+                  <button
+                    type="button"
+                    onClick={(event) => openDialog(file, event.currentTarget)}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left transition active:bg-slate-800"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{file.name}</span>
+                      <span className="block text-xs text-slate-400">
+                        {formatBytes(file.size)} ・ {formatDate(file.modifiedAt)}
+                      </span>
+                    </span>
+                    {isCurrentFile(file, currentSlug) ? (
+                      <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
+                        再生中
+                      </span>
+                    ) : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {truncated ? (
+              <p className="text-xs text-amber-300">50件を超えています。絞り込んでください</p>
+            ) : null}
+          </>
+        ) : null}
+
+        {pendingFile ? (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
+            onClick={() => {
+              if (!selectingRef.current) closeDialog();
+            }}
+          >
+            <div
+              ref={dialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="本を選ぶ確認"
+              tabIndex={-1}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={handleDialogKeyDown}
+              className="w-full max-w-md rounded-2xl bg-slate-900 p-4 shadow-2xl"
+            >
+              <h2 className="text-base font-medium">この本を選びますか？</h2>
+              <p className="mt-2 text-sm text-slate-200 [overflow-wrap:anywhere]">
+                「{pendingFile.name}」
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                {formatBytes(pendingFile.size)} ・ {formatDate(pendingFile.modifiedAt)}
+              </p>
+              {isCurrentFile(pendingFile, currentSlug) ? (
+                <p className="mt-2 text-sm text-amber-300">
+                  再生を停止して本を切り替えます。
+                </p>
+              ) : null}
+              {selectError ? (
+                <p role="alert" className="mt-2 text-sm text-red-300">
+                  選択に失敗しました: {selectError}
+                </p>
+              ) : null}
+              <div className="mt-4 flex gap-2">
+                <button
+                  ref={confirmRef}
+                  type="button"
+                  onClick={() => void handleConfirm()}
+                  disabled={selecting}
+                  className="min-h-11 flex-1 rounded-lg bg-indigo-600 px-4 font-medium text-white transition active:bg-indigo-500 disabled:opacity-50"
+                >
+                  {selecting ? "準備中…" : selectError ? "再試行" : "この本を選ぶ"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeDialog()}
+                  disabled={selecting}
+                  className="min-h-11 rounded-lg bg-slate-700 px-4 font-medium text-slate-50 transition active:bg-slate-600 disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
