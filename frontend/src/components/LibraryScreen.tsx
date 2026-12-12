@@ -13,6 +13,7 @@ export interface LibraryScreenProps {
   onSelect: (book: BookInfo) => void;
   onBack: () => void;
   currentSlug?: string;
+  visible?: boolean;
 }
 
 type SearchStatus = "idle" | "loading" | "error" | "results";
@@ -48,7 +49,7 @@ function isCurrentFile(file: DriveFile, currentSlug?: string): boolean {
   return currentSlug === base || currentSlug.startsWith(`${base}-`);
 }
 
-export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenProps) {
+export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }: LibraryScreenProps) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<SearchStatus>("idle");
   const [files, setFiles] = useState<DriveFile[]>([]);
@@ -60,6 +61,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
   const dialogOpen = pendingFile !== null;
 
   const searchIdRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<number | null>(null);
   const selectingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -122,6 +124,12 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
     }, DEBOUNCE_MS);
     return cancelDebounce;
   }, [query, cancelDebounce, runSearch]);
+
+  // autoFocus only fires on the initial mount; refocus when the screen is
+  // revealed again after switching back from the player.
+  useEffect(() => {
+    if (visible) searchInputRef.current?.focus();
+  }, [visible]);
 
   // Focus the primary action when the dialog opens and after a failed attempt
   // (the disabled button loses focus while the request is in flight).
@@ -231,6 +239,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
 
         <form role="search" onSubmit={handleSubmit} className="flex gap-2">
           <input
+            ref={searchInputRef}
             aria-label="検索"
             type="search"
             value={query}
