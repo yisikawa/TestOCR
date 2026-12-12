@@ -58,6 +58,32 @@
         pageImage.src = image.url;
       }
       pageImage.hidden = false;
+      updateControls();
+    }
+    function partsInPage() {
+      const parts = [];
+      for (const item of currentSentences) {
+        if (typeof item.part === "number" && !parts.includes(item.part)) parts.push(item.part);
+      }
+      return parts.sort((a, b) => a - b);
+    }
+    function partStartMs(part) {
+      const item = currentSentences.find((candidate) => candidate.part === part);
+      return item ? item.startMs : null;
+    }
+    function shownPartForNav() {
+      const parts = partsInPage();
+      if (shownPart >= 0 && parts.includes(shownPart)) return shownPart;
+      return parts[0] ?? 0;
+    }
+    function jumpToPart(part) {
+      const startMs = partStartMs(part);
+      if (startMs == null) return false;
+      const target = startMs / 1000;
+      audio.currentTime = Number.isFinite(audio.duration) ? Math.min(target, audio.duration) : target;
+      setPageImage(part);
+      if (audio.paused) audio.play().catch(() => {});
+      return true;
     }
     function displayText(text) {
       const lines = (text.match(/\r?\n/g) || []).length;
@@ -70,20 +96,25 @@
       return Math.min(Math.max(Math.trunc(page), 1), Math.max(totalPages, 1));
     }
     function updateControls() {
-      prevButton.disabled = current <= 1;
-      nextButton.disabled = current >= totalPages;
-      pageInput.value = String(current);
+      const parts = partsInPage();
+      const partIndex = parts.indexOf(shownPartForNav());
+      const atFirstPart = parts.length === 0 || partIndex <= 0;
+      const atLastPart = parts.length === 0 || partIndex >= parts.length - 1;
+      prevButton.disabled = current <= 1 && atFirstPart;
+      nextButton.disabled = current >= totalPages && atLastPart;
+      if (document.activeElement !== pageInput) pageInput.value = String(current);
+      const partLabel = parts.length > 1 && partIndex >= 0 && loadedPage === current ? `（${partIndex + 1}/${parts.length}）` : "";
+      progress.textContent = `Page ${current} / ${totalPages}${partLabel}`;
     }
     function updateMediaSession() {
       if (!("mediaSession" in navigator) || !book) return;
       navigator.mediaSession.metadata = new MediaMetadata({ title: `${book.title} — Page ${current}/${totalPages}`, artist: "M0", album: "M0 Player" });
     }
-    async function prepareAndPlay(page, position = 0, autoplay = false) {
+    async function prepareAndPlay(page, position = 0, autoplay = false, seekLastPart = false) {
       if (!totalPages) return;
       const pageNo = clampPage(page);
       const token = ++prepareToken;
       current = pageNo;
-      progress.textContent = `Page ${pageNo} / ${totalPages}`;
       updateControls();
       sentence.textContent = "準備中…";
       preparing = true;
@@ -111,7 +142,18 @@
         updateMediaSession();
         audio.onloadedmetadata = () => {
           loadedPage = pageNo;
-          audio.currentTime = Math.min(position, audio.duration || position);
+          let target = position;
+          if (seekLastPart) {
+            const parts = partsInPage();
+            const lastPart = parts.length > 0 ? parts[parts.length - 1] : null;
+            const startMs = lastPart != null ? partStartMs(lastPart) : null;
+            if (startMs != null) {
+              target = startMs / 1000;
+              setPageImage(lastPart);
+            }
+          }
+          audio.currentTime = Math.min(target, audio.duration || target);
+          updateControls();
           if (autoplay) audio.play().catch(() => {});
           save();
         };
@@ -135,9 +177,17 @@
       const savedPosition = Number.isFinite(saved?.position) ? Math.max(0, saved.position) : 0;
       await prepareAndPlay(savedPage, savedPosition, true);
     }
+    function stepPage(direction) {
+      const parts = partsInPage();
+      const index = parts.indexOf(shownPartForNav());
+      const targetIndex = index + direction;
+      if (parts.length > 0 && targetIndex >= 0 && targetIndex < parts.length && jumpToPart(parts[targetIndex])) return;
+      if (direction > 0) prepareAndPlay(current + 1, 0, true);
+      else prepareAndPlay(current - 1, 0, true, true);
+    }
     document.getElementById("play").onclick = () => audio.paused ? audio.play() : audio.pause();
-    prevButton.onclick = () => prepareAndPlay(current - 1, 0, true);
-    nextButton.onclick = () => prepareAndPlay(current + 1, 0, true);
+    prevButton.onclick = () => stepPage(-1);
+    nextButton.onclick = () => stepPage(1);
     document.getElementById("speed").onchange = (event) => { audio.playbackRate = Number(event.target.value); };
     pageInput.onchange = () => {
       const page = Number(pageInput.value);
