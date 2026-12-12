@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchBook, fetchDriveFolders, searchDrive, selectBook } from "../src/lib/api";
+import { ApiError, fetchBook, fetchDriveFolders, fetchFolderPdfs, searchDrive, selectBook } from "../src/lib/api";
 
 function mockFetch(status: number, body: unknown) {
   return vi.fn(async () => new Response(JSON.stringify(body), {
@@ -53,6 +53,26 @@ describe("api", () => {
     await searchDrive("本", "Doc/2024books");
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/drive/search?q=%E6%9C%AC&folder=Doc%2F2024books",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("lists a folder's PDFs sorted and limited", async () => {
+    const files = Array.from({ length: 12 }, (_, index) => ({
+      path: `Doc/${index}.pdf`,
+      name: `${String(index).padStart(2, "0")}.pdf`,
+      size: 1,
+      modifiedAt: "2026-12-10T00:00:00Z",
+    })).reverse();
+    vi.stubGlobal("fetch", mockFetch(200, { files }));
+    const result = await fetchFolderPdfs("Doc", 10);
+    expect(result).toHaveLength(10);
+    expect(result.map((file) => file.name)).toEqual([
+      "00.pdf", "01.pdf", "02.pdf", "03.pdf", "04.pdf",
+      "05.pdf", "06.pdf", "07.pdf", "08.pdf", "09.pdf",
+    ]);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/drive/search?q=&folder=Doc",
       expect.objectContaining({ method: "GET" }),
     );
   });

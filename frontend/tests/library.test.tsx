@@ -2,11 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryScreen } from "../src/components/LibraryScreen";
-import { fetchDriveFolders, searchDrive, selectBook } from "../src/lib/api";
+import { fetchDriveFolders, fetchFolderPdfs, searchDrive, selectBook } from "../src/lib/api";
 import type { BookInfo } from "../src/player";
 
 vi.mock("../src/lib/api", () => ({
   fetchDriveFolders: vi.fn(async () => ({ path: "", parent: null, folders: [] })),
+  fetchFolderPdfs: vi.fn(async () => []),
   searchDrive: vi.fn(async () => [
     { path: "Books/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z" },
   ]),
@@ -20,6 +21,7 @@ afterEach(() => {
   document.body.removeAttribute("tabindex");
   vi.mocked(fetchDriveFolders).mockReset();
   vi.mocked(fetchDriveFolders).mockResolvedValue(ROOT_FOLDERS);
+  vi.mocked(fetchFolderPdfs).mockClear();
   vi.mocked(searchDrive).mockClear();
   vi.mocked(selectBook).mockClear();
 });
@@ -405,5 +407,46 @@ describe("LibraryScreen", () => {
     expect(await screen.findByText("サブフォルダはありません")).toBeTruthy();
     expect(fetchDriveFolders).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/フォルダの取得に失敗しました/)).toBeNull();
+  });
+
+  it("shows up to ten PDFs when the folder has no subfolders", async () => {
+    vi.mocked(fetchFolderPdfs).mockResolvedValueOnce([
+      { path: "Doc/a.pdf", name: "a.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z" },
+      { path: "Doc/b.pdf", name: "b.pdf", size: 20, modifiedAt: "2026-12-10T00:00:00Z" },
+    ]);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+
+    expect(await screen.findByText("このフォルダのPDF")).toBeTruthy();
+    expect(screen.getByText("a.pdf")).toBeTruthy();
+    expect(screen.getByText("b.pdf")).toBeTruthy();
+    expect(fetchFolderPdfs).toHaveBeenCalledWith("", 10);
+  });
+
+  it("does not load folder PDFs when subfolders exist", async () => {
+    mockFolders({ "": { path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] } });
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    await screen.findByRole("button", { name: "Doc" });
+    expect(fetchFolderPdfs).not.toHaveBeenCalled();
+  });
+
+  it("hides the folder PDF list while searching", async () => {
+    vi.mocked(fetchFolderPdfs).mockResolvedValueOnce([
+      { path: "Doc/a.pdf", name: "a.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z" },
+    ]);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    await screen.findByText("このフォルダのPDF");
+
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+    expect(screen.queryByText("このフォルダのPDF")).toBeNull();
+  });
+
+  it("opens the confirm dialog from the folder PDF list", async () => {
+    vi.mocked(fetchFolderPdfs).mockResolvedValueOnce([
+      { path: "Doc/a.pdf", name: "a.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z" },
+    ]);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /a\.pdf/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });

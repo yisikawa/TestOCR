@@ -73,6 +73,16 @@ export async function searchDrive(query: string, folder?: string): Promise<Drive
   return Array.isArray(body.files) ? body.files : [];
 }
 
+// Lists a folder's PDFs (up to `limit`) without a search term, for the Library's
+// "this folder has no subfolders" shortcut. Reuses the search endpoint so the
+// server contract stays unchanged.
+export async function fetchFolderPdfs(folder: string, limit = 10): Promise<DriveFile[]> {
+  const files = await searchDrive("", folder);
+  return [...files]
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"))
+    .slice(0, limit);
+}
+
 export function selectBook(path: string): Promise<BookInfo> {
   return request<BookInfo>(
     "/api/books/select",

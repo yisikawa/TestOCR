@@ -6,6 +6,7 @@ import App from "../src/App";
 vi.mock("../src/lib/api", () => ({
   fetchBook: vi.fn(async () => ({ slug: "b1", title: "本", totalPages: 10 })),
   fetchDriveFolders: vi.fn(async () => ({ path: "", parent: null, folders: [] })),
+  fetchFolderPdfs: vi.fn(async () => []),
   preparePage: vi.fn(async () => ({
     pageNo: 1,
     audioUrl: "/audio/1.mp3",

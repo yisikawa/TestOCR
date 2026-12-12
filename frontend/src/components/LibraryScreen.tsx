@@ -5,7 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { fetchDriveFolders, searchDrive, selectBook, type DriveFile, type DriveFolder } from "../lib/api";
+import { fetchDriveFolders, fetchFolderPdfs, searchDrive, selectBook, type DriveFile, type DriveFolder } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
 import type { BookInfo } from "../player";
 
@@ -20,6 +20,7 @@ export interface LibraryScreenProps {
 type SearchStatus = "idle" | "loading" | "error" | "results";
 
 const MAX_RESULTS = 50;
+const MAX_FOLDER_PDFS = 10;
 const DEBOUNCE_MS = 300;
 
 const FOCUSABLE_SELECTOR =
@@ -52,6 +53,38 @@ function isCurrentFile(file: DriveFile, currentSlug?: string, currentPath?: stri
   return currentSlug === base || currentSlug.startsWith(`${base}-`);
 }
 
+interface FileRowProps {
+  file: DriveFile;
+  current: boolean;
+  onOpen: (file: DriveFile, trigger: HTMLElement) => void;
+}
+
+function FileRow({ file, current, onOpen }: FileRowProps) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={(event) => onOpen(file, event.currentTarget)}
+        disabled={current}
+        aria-disabled={current || undefined}
+        className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left transition active:bg-slate-800 disabled:opacity-60"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{file.name}</span>
+          <span className="block text-xs text-slate-400">
+            {formatBytes(file.size)} ・ {formatDate(file.modifiedAt)}
+          </span>
+        </span>
+        {current ? (
+          <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
+            再生中
+          </span>
+        ) : null}
+      </button>
+    </li>
+  );
+}
+
 export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visible = true }: LibraryScreenProps) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<SearchStatus>("idle");
@@ -66,6 +99,8 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
   const [subfolders, setSubfolders] = useState<DriveFolder[]>([]);
   const [foldersStatus, setFoldersStatus] = useState<"loading" | "ready" | "error">("loading");
   const [foldersError, setFoldersError] = useState<string | null>(null);
+  const [folderFiles, setFolderFiles] = useState<DriveFile[]>([]);
+  const [folderFilesStatus, setFolderFilesStatus] = useState<"idle" | "loading" | "error">("idle");
   const dialogOpen = pendingFile !== null;
 
   const searchIdRef = useRef(0);
@@ -77,6 +112,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
   const triggerRef = useRef<HTMLElement | null>(null);
   const folderIdRef = useRef(0);
   const foldersLoadedRef = useRef(false);
+  const folderFilesIdRef = useRef(0);
 
   const cancelDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -85,8 +121,26 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
     }
   }, []);
 
+  const loadFolderFiles = useCallback(async (path: string) => {
+    const id = ++folderFilesIdRef.current;
+    setFolderFilesStatus("loading");
+    try {
+      const found = await fetchFolderPdfs(path, MAX_FOLDER_PDFS);
+      if (id !== folderFilesIdRef.current) return;
+      setFolderFiles(Array.isArray(found) ? found : []);
+      setFolderFilesStatus("idle");
+    } catch {
+      if (id !== folderFilesIdRef.current) return;
+      setFolderFiles([]);
+      setFolderFilesStatus("error");
+    }
+  }, []);
+
   const loadFolders = useCallback(async (path: string) => {
     const id = ++folderIdRef.current;
+    folderFilesIdRef.current += 1;
+    setFolderFiles([]);
+    setFolderFilesStatus("idle");
     setFoldersStatus("loading");
     setFoldersError(null);
     try {
@@ -96,12 +150,15 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
       setFolderParent(listing.parent);
       setSubfolders(listing.folders);
       setFoldersStatus("ready");
+      // A folder with no subfolders gets a shortcut list of its PDFs below the
+      // search box, so the user can pick a book without typing a search term.
+      if (listing.folders.length === 0) void loadFolderFiles(listing.path);
     } catch (error) {
       if (id !== folderIdRef.current) return;
       setFoldersError(errorMessage(error));
       setFoldersStatus("error");
     }
-  }, []);
+  }, [loadFolderFiles]);
 
   useEffect(() => {
     if (!visible || foldersLoadedRef.current) return;
@@ -373,6 +430,28 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
           <p className="text-sm text-slate-400">本の名前で検索してください</p>
         ) : null}
 
+        {!query.trim() && folderFilesStatus === "loading" ? (
+          <p role="status" className="text-sm text-amber-300">
+            PDFを読み込み中…
+          </p>
+        ) : null}
+
+        {!query.trim() && folderFilesStatus === "idle" && folderFiles.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            <h2 className="text-sm font-medium text-slate-300">このフォルダのPDF</h2>
+            <ul aria-label="このフォルダのPDF" className="flex flex-col gap-2">
+              {folderFiles.map((file) => (
+                <FileRow
+                  key={file.path}
+                  file={file}
+                  current={isCurrentFile(file, currentSlug, currentPath)}
+                  onOpen={openDialog}
+                />
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {status === "error" ? (
           <div role="alert" className="rounded-lg bg-slate-900 p-3 text-sm text-red-300">
             <p>検索に失敗しました: {searchError}</p>
@@ -395,32 +474,14 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
         {status === "results" && files.length > 0 ? (
           <>
             <ul aria-label="検索結果" className="flex flex-col gap-2">
-              {files.map((file) => {
-                const current = isCurrentFile(file, currentSlug, currentPath);
-                return (
-                  <li key={file.path}>
-                    <button
-                      type="button"
-                      onClick={(event) => openDialog(file, event.currentTarget)}
-                      disabled={current}
-                      aria-disabled={current || undefined}
-                      className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left transition active:bg-slate-800 disabled:opacity-60"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{file.name}</span>
-                        <span className="block text-xs text-slate-400">
-                          {formatBytes(file.size)} ・ {formatDate(file.modifiedAt)}
-                        </span>
-                      </span>
-                      {current ? (
-                        <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
-                          再生中
-                        </span>
-                      ) : null}
-                    </button>
-                  </li>
-                );
-              })}
+              {files.map((file) => (
+                <FileRow
+                  key={file.path}
+                  file={file}
+                  current={isCurrentFile(file, currentSlug, currentPath)}
+                  onOpen={openDialog}
+                />
+              ))}
             </ul>
             {truncated ? (
               <p className="text-xs text-amber-300">50件以上あります。絞り込んでください</p>
