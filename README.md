@@ -146,7 +146,7 @@ $env:M0_SERVE_HOST = "0.0.0.0"
 npx tsx src/cli.ts serve --slug m0-book --port 3001
 ```
 
-リポジトリルートの `start.bat` を使う場合は、この設定と起動をまとめて行います（Caddy の起動は不要）。
+リポジトリルートの `start.bat` を使う場合は、この設定と起動をまとめて行います（Caddy の起動は不要）。停止は同じ場所の `quit.bat` で、Player / GPT-SoVITS をまとめて停止できます（Ollama は停止しません）。
 
 ### 3. 動作確認と iPhone への追加
 
