@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { preparePage } from "../lib/api";
-import { loadProgress, saveProgress } from "../lib/storage";
+import { loadProgress } from "../lib/storage";
+import { useAudioElementEvents } from "./useAudioElementEvents";
+import { useMediaSession } from "./useMediaSession";
+import { usePagePrefetch } from "./usePagePrefetch";
+import { useProgressPersistence } from "./useProgressPersistence";
 import {
   clampPage,
   displayText,
@@ -16,7 +20,6 @@ import {
 } from "../player";
 
 const SPEED_KEY = "m0:speed";
-const PREFETCH_DELAY_MS = 2_000;
 const PAGE_STEP_DELAY_MS = 300;
 
 export const SPEED_OPTIONS = [
@@ -99,7 +102,6 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   const slugRef = useRef(book ? (book.slug ?? "current") : "current");
   const loadedSlugRef = useRef<string | null>(null);
   const preparedSlugRef = useRef<string | null>(null);
-  const prefetchedRef = useRef<string | null>(null);
   const pendingStepRef = useRef<{ timer: number; target: number; seekLastPart: boolean } | null>(null);
   const prepareAbortRef = useRef<AbortController | null>(null);
 
@@ -122,14 +124,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     autoAdvanceRef.current = options.autoAdvance;
   }, [options.autoAdvance]);
 
-  const save = useCallback(() => {
-    const slug = loadedSlugRef.current;
-    if (!slug) return;
-    saveProgress(slug, {
-      page: loadedPageRef.current,
-      position: audioRef.current?.currentTime || 0,
-    });
-  }, []);
+  const save = useProgressPersistence(audioRef, loadedSlugRef, loadedPageRef);
 
   useEffect(() => {
     speedRef.current = speed;
@@ -275,54 +270,17 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   }, [cancelPendingStep]);
 
   // Warm the next page once the current page is ready, so auto-advance does
-  // not start from a cold image/OCR/TTS pipeline. The request is fire-and-forget;
-  // failures are ignored and the page is prepared normally when reached.
-  useEffect(() => {
-    if (!book || !options.autoAdvance || preparing || error) return;
-    if (totalPages <= 0 || current >= totalPages) return;
-    const next = current + 1;
-    const key = `${bookSlug}:${next}`;
-    if (prefetchedRef.current === key) return;
-    const timer = window.setTimeout(() => {
-      prefetchedRef.current = key;
-      void preparePage(next, true).catch(() => undefined);
-    }, PREFETCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [book, bookSlug, options.autoAdvance, preparing, error, current, totalPages]);
+  // not start from a cold image/OCR/TTS pipeline.
+  usePagePrefetch({
+    bookSlug,
+    autoAdvance: options.autoAdvance,
+    preparing,
+    error,
+    current,
+    totalPages,
+  });
 
-  useEffect(() => {
-    if (!("mediaSession" in navigator) || !book) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: `${book.title} — Page ${current}/${totalPages}`,
-      artist: "M0",
-      album: "M0 Player",
-    });
-  }, [book, current, totalPages]);
-
-  useEffect(() => {
-    if (!("mediaSession" in navigator)) return;
-    const session = navigator.mediaSession;
-    session.setActionHandler("play", () => {
-      audioRef.current?.play().catch(() => {});
-    });
-    session.setActionHandler("pause", () => {
-      audioRef.current?.pause();
-    });
-    session.setActionHandler("seekbackward", () => {
-      const audio = audioRef.current;
-      if (audio) audio.currentTime = Math.max(0, audio.currentTime - 15);
-    });
-    session.setActionHandler("seekforward", () => {
-      const audio = audioRef.current;
-      if (audio) audio.currentTime += 15;
-    });
-    return () => {
-      session.setActionHandler("play", null);
-      session.setActionHandler("pause", null);
-      session.setActionHandler("seekbackward", null);
-      session.setActionHandler("seekforward", null);
-    };
-  }, []);
+  useMediaSession(book, current, totalPages, audioRef);
 
   useEffect(() => {
     const handler = () => save();
@@ -330,35 +288,26 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     return () => window.removeEventListener("pagehide", handler);
   }, [save]);
 
-  // The audio element is rendered by PlayerScreen, so listeners are (re)bound
-  // when the book arrives (or changes) and the element's ref becomes non-null.
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const handlePlay = () => setPlaying(true);
-    const handlePause = () => {
-      setPlaying(false);
-      save();
-    };
-    const handleEnded = () => {
-      setPlaying(false);
-      if (!autoAdvanceRef.current) return;
-      if (pendingStepRef.current !== null) return;
-      if (!preparingRef.current && loadedPageRef.current < totalPagesRef.current) {
-        void prepareAndPlay(loadedPageRef.current + 1, 0, true);
-      }
-    };
-    audio.addEventListener("play", handlePlay);
-    audio.addEventListener("pause", handlePause);
-    audio.addEventListener("timeupdate", handleTimeUpdate);
-    audio.addEventListener("ended", handleEnded);
-    return () => {
-      audio.removeEventListener("play", handlePlay);
-      audio.removeEventListener("pause", handlePause);
-      audio.removeEventListener("timeupdate", handleTimeUpdate);
-      audio.removeEventListener("ended", handleEnded);
-    };
-  }, [book, save, handleTimeUpdate, prepareAndPlay]);
+  const handlePlay = useCallback(() => setPlaying(true), []);
+  const handlePause = useCallback(() => {
+    setPlaying(false);
+    save();
+  }, [save]);
+  const handleEnded = useCallback(() => {
+    setPlaying(false);
+    if (!autoAdvanceRef.current) return;
+    if (pendingStepRef.current !== null) return;
+    if (!preparingRef.current && loadedPageRef.current < totalPagesRef.current) {
+      void prepareAndPlay(loadedPageRef.current + 1, 0, true);
+    }
+  }, [prepareAndPlay]);
+
+  useAudioElementEvents(audioRef, {
+    onPlay: handlePlay,
+    onPause: handlePause,
+    onTimeUpdate: handleTimeUpdate,
+    onEnded: handleEnded,
+  });
 
   const parts = partsInPage(sentences);
   const navPart = shownPartForNav(parts, shownPart);
