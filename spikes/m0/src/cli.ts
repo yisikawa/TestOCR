@@ -349,7 +349,11 @@ export async function ensurePageImages(
   await unlink(imageMetaPath(dir, pageNo)).catch(() => undefined);
   const rendered = await renderPageImages(config, dir, info, pageNo);
   const files = rendered.map((image) => ({ name: basename(image.path), width: image.width, height: image.height }));
-  await writeFile(imageMetaPath(dir, pageNo), JSON.stringify({ fingerprint: fp, files }, null, 2));
+  try {
+    await writeFile(imageMetaPath(dir, pageNo), JSON.stringify({ fingerprint: fp, files }, null, 2));
+  } catch (error) {
+    console.warn(`page ${pageNo}: image sidecar write failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   return rendered.map((image) => image.path);
 }
 
@@ -418,13 +422,15 @@ function resolvePageImage(dir: string, info: PdfInfo, pageNo: number, part: numb
   return paths[part]!;
 }
 
-async function loadTextState(dir: string, info: PdfInfo): Promise<TextState> {
+export async function loadTextState(dir: string, info: PdfInfo): Promise<TextState> {
   const path = join(dir, "text.json");
   if (!existsSync(path)) return { title: info.title, totalPages: info.pageCount, pages: [] };
   const state = await readJson<Partial<TextState>>(path);
   return {
-    title: typeof state.title === "string" ? state.title : info.title,
-    totalPages: typeof state.totalPages === "number" && Number.isInteger(state.totalPages) ? state.totalPages : info.pageCount,
+    // pages.json is the source of truth for the book metadata: a replaced PDF
+    // may change the page count even though text.json still holds cached pages.
+    title: info.title,
+    totalPages: info.pageCount,
     pages: Array.isArray(state.pages) ? state.pages : [],
   };
 }

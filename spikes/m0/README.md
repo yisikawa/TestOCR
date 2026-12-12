@@ -104,9 +104,9 @@ ollama list   # glm-ocr があることを確認
 - 入力（PDF・組方向・スプレッド閾値・OCR DPI・JPEG 品質・OCR モデルのダイジェスト・文分割・音声設定・参照音声など）を変えると、OCR・画像・テキスト・音声が自動で削除・再生成されます。手動でのキャッシュ削除は不要です。
 - `--force` はフィンガープリントを無視した強制再生成です（`ocr --force`）。
 - フィンガープリントに含まれないロジックを変更した場合は、バージョン定数（解析・描画・OCR プロンプト・文分割・TTS）を上げてください。該当するキャッシュが再生成されます。
-- 画像・音声の URL には `?v=<fingerprint>` が付きます。再生成で URL が変わるため、ブラウザキャッシュから古いファイルが再生されることはありません。
-- Ollama が停止している場合、OCR モデルのダイジェストは `"unavailable"` になり、既存の OCR キャッシュを使って再生を継続します（再 OCR は行いません）。
-- `serve` は起動時に GC を実行し、無効になったページ画像・OCR・`tts_cache` のエントリと、総ページ数を超える `audio/chapter_<n>.mp3` / `timings/chapter_<n>.json` を削除します。`tmp/model-compare/`、`audio/chapter_0.mp3`、`audio/_silence_*.wav` などページ以外のファイルは削除しません。
+- 画像・音声の URL には `?v=<fingerprint の先頭8桁>` が付きます。再生成で URL が変わるため、ブラウザキャッシュから古いファイルが再生されることはありません。
+- `prepare` は毎回 Ollama の `/api/tags` を呼び、OCR モデルのダイジェストを確認します。Ollama が停止している場合、ダイジェストは `"unavailable"` になり、既存の OCR キャッシュを使って再生を継続します（再 OCR は行いません）。
+- `serve` は起動時に GC を実行し、無効になったページ画像・OCR・`tts_cache` のエントリと、総ページ数を超える `audio/chapter_<n>.mp3` / `timings/chapter_<n>.json` を削除します。Ollama が停止していてダイジェストを取得できない場合、OCR キャッシュの GC はスキップします。`tmp/model-compare/`、`audio/chapter_0.mp3`、`audio/_silence_<pause>_<rate>_<ch>.wav` などページ以外のファイルは削除しません。
 
 ## コマンド
 

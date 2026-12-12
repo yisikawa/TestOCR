@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { M0Config } from "./config.js";
+import { TTS_VERSION } from "./fingerprint.js";
 import type { Sentence } from "./text.js";
 
 const execFileAsync = promisify(execFile);
@@ -27,7 +28,7 @@ export function buildVoiceProfile(config: M0Config): VoiceProfile {
 }
 
 export function sentenceCacheKey(profileHash: string, text: string, config: M0Config): string {
-  return createHash("sha256").update(`gpt_sovits|${profileHash}|${config.audioSampleRate}|${config.audioChannels}|${text}`).digest("hex");
+  return createHash("sha256").update(`gpt_sovits|${profileHash}|${config.audioSampleRate}|${config.audioChannels}|${config.ttsTextSplitMethod}|${TTS_VERSION}|${text}`).digest("hex");
 }
 
 export interface TtsEngine {
@@ -175,7 +176,7 @@ export async function synthesizeChapter(options: SynthesizeChapterOptions) {
   for (const file of files) {
     sequence.push(file.path);
     if (file.pauseMs > 0) {
-      const silence = join(audioDir, `_silence_${file.pauseMs}.wav`);
+      const silence = join(audioDir, `_silence_${file.pauseMs}_${config.audioSampleRate}_${config.audioChannels}.wav`);
       if (!existsSync(silence)) await makeSilenceWav(silence, file.pauseMs, config);
       sequence.push(silence);
     }

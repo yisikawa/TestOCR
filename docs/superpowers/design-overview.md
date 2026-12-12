@@ -6,7 +6,7 @@
 
 ## 0. この文書の使い方
 
-- **現行の挙動・設定・データ形式・API・用語はこの文書を正とする。** 本書以外に残す設計書はキャッシュ自動無効化の計画のみで、過去の設計書は Git 履歴に残る。
+- **現行の挙動・設定・データ形式・API・用語はこの文書を正とする。** 本書以外に残す設計書はキャッシュ自動無効化の設計書のみで、過去の設計書は Git 履歴に残る。
 - 設計変更を行うときは、**先にこの文書の該当節を更新**する。実行計画は設計の正ではなく、完了後は Git 履歴に残す。
 - 未決事項（§10）は「未決」と明記し、現行実装がどちらに寄っているかを併記する。決定したらこの文書を更新する。
 
@@ -94,7 +94,7 @@ Fastify が mkcert 証明書（`M0_TLS_CERT` / `M0_TLS_KEY`）で直接 HTTPS �
 
 - `writingDirection` は `analyze` 時に解決済みの実効値（`auto` は保存されない）
 - `path` は環境依存（Windows ではバックスラッシュ）。キャッシュ同一性には未使用
-- 計画中: `sourceSha256?` / `analyzeVersion?`（§7.2）
+- 実装済み（2026-12-12）: `sourceSha256?` / `analyzeVersion?` / `analysisFingerprint?`（§7.2）
 
 ### 4.2 OCR キャッシュ `ocr/p####_{part}.json.gz`
 
@@ -105,8 +105,8 @@ gzip 圧縮した JSON。
 ```
 
 - `part` は読み順の半分インデックス（非見開きは 0 のみ）
-- 旧 Document AI キャッシュ（`engine: "documentai"`、`blocks` 等）が実データに残存（page 1）
-- 計画中: `fingerprint?`（§7.2）
+- 旧 Document AI キャッシュ（`engine: "documentai"`、`blocks` 等）が実データに残存していたが、CINV 実装後の初回アクセスで自動的に再生成される（page 1）
+- 実装済み（2026-12-12）: `fingerprint?`（=`ocrFp`、§7.2）
 
 ### 4.3 `text.json`
 
@@ -121,7 +121,7 @@ gzip 圧縮した JSON。
 ```
 
 - 文の区切りは `buildSentences`（縦書き日本語 / 横書き英語の2系統）。言語判定は段落単位
-- 計画中: ページ単位 `fingerprint?`（§7.2）
+- 実装済み（2026-12-12）: ページ単位 `fingerprint?`（=`textFp`、§7.2）
 
 ### 4.4 `timings/chapter_<pageNo>.json`
 
@@ -130,14 +130,15 @@ gzip 圧縮した JSON。
 ```
 
 - `chapter_` は**ページ番号**の音声単位。コンテンツ上の「章」ではない（§8 用語）
-- 計画中: `fingerprint?`（§7.2）
+- 実装済み（2026-12-12）: `fingerprint?`（=`audioFp`、§7.2）
 
 ### 4.5 その他のパス
 
 | パス | 内容 |
 |---|---|
 | `audio/chapter_<pageNo>.mp3` | ページ音声（Range 配信） |
-| `tts_cache/<key>.mp3`, `<key>.asm.wav` | 文単位 TTS キャッシュ。`key = SHA-256("gpt_sovits|" + VoiceProfile.hash + "|" + audioSampleRate + "|" + audioChannels + "|" + ttsText)`（計画: 形式を含むキーへ変更） |
+| `audio/_silence_<pause>_<rate>_<ch>.wav` | 文間・段落間の無音 WAV（音声形式ごとに別ファイル。GC は削除しない） |
+| `tts_cache/<key>.mp3`, `<key>.asm.wav` | 文単位 TTS キャッシュ。`key = SHA-256("gpt_sovits|" + VoiceProfile.hash + "|" + audioSampleRate + "|" + audioChannels + "|" + ttsTextSplitMethod + "|" + TTS_VERSION + "|" + ttsText)` |
 | `tmp/p####.jpg` | 非見開きページ画像 |
 | `tmp/p####_right.jpg` / `_left.jpg` | 見開き半分画像（読み順は `writingDirection` で解決） |
 | `tmp/model-compare/` | 過去のモデル比較用。ページ成果物ではない |
@@ -186,7 +187,9 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 
 ## 7. キャッシュと無効化
 
-### 7.1 現行（自動無効化なし）
+### 7.1 旧挙動（自動無効化の実装前）
+
+2026-12-11 時点の旧挙動。現行は §7.2。
 
 | 成果物 | 再利用条件 | 無効化手段 |
 |---|---|---|
@@ -197,9 +200,9 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | `tts_cache` | 文単位キー | なし（孤児が残る） |
 | ブラウザ | 画像 1時間、音声 immutable | URL 固定のため再生成が反映されないことがある |
 
-**既知の実害**: `prepare` は text/audio/timings が揃うと OCR を検証せず返すため、page 1 の旧 Document AI テキスト・音声がそのまま配信される。
+**実装前の実害**: `prepare` は text/audio/timings が揃うと OCR を検証せず返すため、page 1 の旧 Document AI テキスト・音声がそのまま配信されていた（CINV 実装により解消済み）。
 
-### 7.2 計画（キャッシュ自動無効化、未実装）
+### 7.2 キャッシュ自動無効化（実装済み、2026-12-12）
 
 設計: [`specs/2026-12-11-cache-invalidation-design.md`](specs/2026-12-11-cache-invalidation-design.md)。2026-12-11 の監査指摘8項目は設計へ反映済み。
 
@@ -208,12 +211,12 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 - テキスト検証・再構築・音声削除は `ensureTextPage` に集約
 - `synthesizeChapter` が `audioFp` を受け取り timings に書き込む
 - `PageTimings` を `tts.ts` に移して export
-- `audioChannels` / `ttsTextSplitMethod` を設定化し `audioFp` に含める
-- GC はページ成果物のパターンに限定（`model-compare/`・`chapter_0`・silence・concat を保護）
-- Ollama のモデルダイジェストを `ocrFp` に含める
+- `audioChannels` / `ttsTextSplitMethod` を設定化し、`audioFp` と `sentenceCacheKey` に含める
+- GC はページ成果物のパターンに限定（`model-compare/`・`chapter_0`・`_silence_*`・concat を保護）
+- Ollama のモデルダイジェストを `ocrFp` に含める（取得できない場合は OCR GC をスキップ）
 - `textFp` は OCR の入力ではなく **OCR テキストの内容**をハッシュする（同一入力の再OCRでも出力変化を検知）
-
-実装は未着手。
+- `loadTextState` は `text.json` の `title` / `totalPages` ではなく `pages.json` の値を使い、PDF 差し替え後のページ数変更を反映する
+- `serve` は起動時に GC を実行し、無効なキャッシュを自動で削除・再生成する
 
 ## 8. 用語集
 
@@ -225,7 +228,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | `chapter_<pageNo>` | **ページ**番号に対応する音声・timings のファイル名。コンテンツ上の章ではない |
 | `engine` | OCR キャッシュ互換性の識別子。現行は `"glm-ocr"` 固定。TTS は `gpt_sovits` |
 | `state` / `TextState` | `text.json` を読み込んだメモリ上の状態。`pages: TextPage[]` |
-| `fingerprint` | 計画中のキャッシュ検証キー。入力の SHA-256。実装前は存在しない |
+| `fingerprint` | キャッシュ検証キー。入力の SHA-256。`pages.json`・OCR・`text.json`・timings に記録される |
 | `part 0/1` の画像 | `tmp/p####_right.jpg` / `_left.jpg`（見開き）、`tmp/p####.jpg`（非見開き）に対応 |
 
 ## 9. 設計文書マップ
@@ -233,7 +236,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | 文書 | 役割 | 状態 |
 |---|---|---|
 | **本文書（design-overview）** | 現行システムの唯一の正 | 現行 |
-| `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **計画（未実装）**。§7.2 の改訂は反映済み |
+| `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **実装済み（2026-12-12）**。§7.2 と実装が対応 |
 | `audits/2026-12-11-*.md` | 2026-12-11 の整合性監査 | 監査記録 |
 
 2026-12-11 の整理で、旧設計書（v1・v2・M0R・ローカルOCR・ページ画像表示）と完了済み計画は削除した。内容は Git 履歴と本文書に集約している。
@@ -249,15 +252,12 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | D3 | OCR 生データの保持 | 派生キャッシュとして扱う | 保持保証 / 破棄可能 | 破棄可能（fingerprint 不一致で削除） |
 | D4 | LAN 公開の認証 | 認証なし（Caddy で LAN 公開） | M0 は省略と明記 / 認証を追加 | M0 は「LAN 信頼」と明記し、M1 で認証。README に警告を記載 |
 | D5 | TLS / 公開経路 | mkcert + Fastify 直接 HTTPS（LAN 3001） | **決定・実装済み（2026-12-11）: Caddy を廃止** | — |
-| D6 | 旧 Document AI キャッシュの扱い | 実データ page 1 に残存 | 自動無効化 / 手動削除 | CINV 実装で自動無効化（暫定は手動削除可） |
+| D6 | 旧 Document AI キャッシュの扱い | CINV により初回アクセス時に自動無効化 | 自動無効化 / 手動削除 | 自動無効化（実装済み 2026-12-12） |
 
 ## 11. 既知の残課題
 
-- page 1 の旧 Document AI テキスト・音声が配信される（CINV で解消予定）
-- 修正前レンダラーの `tmp` 画像が残る可能性（CINV の `RENDER_VERSION` で解消予定）
 - `settings.json` の残骸、README の manifest 記述・「全ページ一括処理なし」記述のずれ
 - プレイヤーの未コミット変更（70vh・速度4種・±15秒削除・3桁入力・PWA）が設計書に未反映
-- `tts_cache` の孤児ファイル（約 988 件）の GC は未実装
 - 旧 v2（Git 履歴）の M1 項目（認証、DB/Drizzle、ジョブキュー、SSE、フル API、サービスワーカー、章単位UI）は未実装
 
 ## 12. 変更時のチェックリスト

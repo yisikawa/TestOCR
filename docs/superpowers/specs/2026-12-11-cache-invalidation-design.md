@@ -4,7 +4,7 @@
 - 状態: 承認済み（2026-12-11 監査指摘8項目を反映）
 - 対象: `spikes/m0` の OCR・ページ画像・テキスト・音声キャッシュ
 
-> **位置づけ（実装前）:** 現行仕様の正は [design-overview](../design-overview.md)。本書は監査（2026-12-11）の指摘を反映済みで、未実装。
+> **位置づけ（実装済み）:** 現行仕様の正は [design-overview](../design-overview.md)。本書は監査（2026-12-11）の指摘を反映し、2026-12-12 に実装済み。
 
 ## 1. 目的
 
@@ -72,7 +72,7 @@
 | OCR | `ocr/p####_{part}.json.gz` の JSON 内 | `fingerprint?: string`（=`ocrFp`） |
 | `text.json` | `TextState.pages[].` | `fingerprint?: string`（=`textFp`） |
 | 音声/timings | `timings/chapter_N.json` 内 | `fingerprint?: string`（=`audioFp`）。mp3 と同時生成のため音声の検証を兼ねる |
-| 文単位TTSキャッシュ | `tts_cache/` | `sentenceCacheKey(profileHash, text, audioSampleRate, audioChannels)`。音声形式の変更も無効化する |
+| 文単位TTSキャッシュ | `tts_cache/` | `sentenceCacheKey(profileHash, text, config)`。`audioSampleRate`・`audioChannels`・`ttsTextSplitMethod`・`TTS_VERSION` を含み、音声形式・分割方式・TTS ロジックの変更も無効化する |
 
 `files` はサイドカーの自己記述用。検証時は fp の一致に加えて対象ファイルの存在を確認する。
 
@@ -111,7 +111,7 @@
    - `tmp/`: `p\d{4}\.jpg` / `p\d{4}_(right|left)\.jpg` / `p\d{4}\.meta\.json` のみ対象。ページ数超過・part 構成不一致・`renderFp` 不一致を削除。`model-compare/` や未知ファイルは触らない
    - `ocr/`: `p\d{4}_\d\.json\.gz` のみ対象。ページ数超過・part 構成不一致・`ocrFp` 不一致を削除
    - `tts_cache/`: `<64hex>.mp3` と `<64hex>.asm.wav` のみ対象。`text.json` の全ページの文から現行プロファイルで `sentenceCacheKey` を再計算し、集合に無い組を削除。プロファイルを構築できない場合は警告してスキップ
-   - `audio/` と `timings/`: `chapter_<n>.mp3` / `chapter_<n>.json` のうち `n > pageCount` のみ削除。`chapter_0`、`_silence_*.wav`、`*_concat.txt`、`*.asm.wav` は触らない
+   - `audio/` と `timings/`: `chapter_<n>.mp3` / `chapter_<n>.json` のうち `n > pageCount` のみ削除。`chapter_0`、`_silence_<pause>_<rate>_<ch>.wav`（音声形式ごとに別ファイル）、`*_concat.txt`、`*.asm.wav` は触らない
 
 起動時 GC 中の失敗（fp 計算・削除）は警告に留め、起動を妨げない。
 
@@ -175,7 +175,7 @@ export function sha256File(path: string): string;
 - `PageTimings` を export
 - `SynthesizeChapterOptions` に `fingerprint: string` を追加し、timings 書き込み時に含める
 - `ttsTextSplitMethod` をリクエストの `text_split_method` に、`audioChannels` を ffmpeg のチャンネル数に使用
-- `sentenceCacheKey(profileHash, text, config)` に変更し、`audioSampleRate` と `audioChannels` を含める（音声形式の変更で文キャッシュも無効化）
+- `sentenceCacheKey(profileHash, text, config)` は `audioSampleRate`・`audioChannels`・`ttsTextSplitMethod`・`TTS_VERSION` を含める（音声形式・分割方式・TTS ロジックの変更で文キャッシュも無効化）
 
 ### 5.5 `server.ts`
 

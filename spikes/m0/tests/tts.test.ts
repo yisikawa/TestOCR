@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, isAbsolute, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,11 +21,16 @@ describe("tts", () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-tts-"));
     const wav = join(dir, "ref.wav");
     writeFileSync(wav, makeWav(1000));
-    const config = loadConfig({ M0_GPT_SOVITS_REFERENCE_WAV: wav, M0_GPT_SOVITS_REFERENCE_TEXT: "参照音声です。", M0_GPT_SOVITS_PROMPT_LANG: "ja", M0_GPT_SOVITS_SPEED: "1.0" });
+    const env = { M0_GPT_SOVITS_REFERENCE_WAV: wav, M0_GPT_SOVITS_REFERENCE_TEXT: "参照音声です。", M0_GPT_SOVITS_PROMPT_LANG: "ja", M0_GPT_SOVITS_SPEED: "1.0" };
+    const config = loadConfig(env);
     const profile = buildVoiceProfile(config);
     expect(profile.hash).toHaveLength(64);
     expect(profile.referenceSha256).toBe(createHash("sha256").update(makeWav(1000)).digest("hex"));
-    expect(sentenceCacheKey(profile.hash, "本文", config)).toHaveLength(64);
+    const key = sentenceCacheKey(profile.hash, "本文", config);
+    expect(key).toHaveLength(64);
+    expect(sentenceCacheKey(profile.hash, "本文", loadConfig({ ...env, M0_AUDIO_SAMPLE_RATE: "48000" }))).not.toBe(key);
+    expect(sentenceCacheKey(profile.hash, "本文", loadConfig({ ...env, M0_AUDIO_CHANNELS: "2" }))).not.toBe(key);
+    expect(sentenceCacheKey(profile.hash, "本文", loadConfig({ ...env, M0_TTS_TEXT_SPLIT_METHOD: "cut0" }))).not.toBe(key);
   });
 
   it("synthesizes a chapter with a fake engine", async () => {
@@ -53,6 +58,25 @@ describe("tts", () => {
     expect(result.timings.sentences[0]!.endMs).toBeLessThanOrEqual(result.timings.sentences[1]!.startMs);
     expect(result.timings.sentences[1]!.startMs).toBeLessThan(result.timings.sentences[1]!.endMs);
     expect(result.timings.durationMs).toBeGreaterThanOrEqual(720);
+  });
+
+  it("creates format-specific silence files across audio formats", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-chapter-silence-"));
+    const ref = join(dir, "ref.wav");
+    writeFileSync(ref, makeWav(1000));
+    const engine: TtsEngine = { name: "fake", async synthesize(_text, _lang, _profile, out) { writeFileSync(out, makeWav(300)); } };
+    const sentences = [
+      { text: "一文目。", ttsText: "一文目。", language: "ja", paragraphIndex: 0 },
+      { text: "二文目。", ttsText: "二文目。", language: "ja", paragraphIndex: 0 },
+    ];
+    const env = { M0_GPT_SOVITS_REFERENCE_WAV: ref, M0_GPT_SOVITS_REFERENCE_TEXT: "参照" };
+    const options = { sentences, engine, cacheDir: join(dir, "cache"), audioDir: join(dir, "audio"), timingsDir: join(dir, "timings") };
+    const mono = loadConfig({ ...env, M0_AUDIO_CHANNELS: "1" });
+    await synthesizeChapter({ ...options, chapterIdx: 1, config: mono, profile: buildVoiceProfile(mono), fingerprint: "fp-mono" });
+    const stereo = loadConfig({ ...env, M0_AUDIO_CHANNELS: "2" });
+    await synthesizeChapter({ ...options, chapterIdx: 2, config: stereo, profile: buildVoiceProfile(stereo), fingerprint: "fp-stereo" });
+    expect(existsSync(join(dir, "audio", "_silence_120_24000_1.wav"))).toBe(true);
+    expect(existsSync(join(dir, "audio", "_silence_120_24000_2.wav"))).toBe(true);
   });
 
   it("sends an absolute ref_audio_path to GPT-SoVITS", async () => {

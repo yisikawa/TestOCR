@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, audioUrlFor, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, gcCaches, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, audioUrlFor, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, gcCaches, imagePathsForPage, loadTextState, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -443,5 +443,59 @@ describe("ensureTextPage", () => {
     expect(existsSync(join(dir, "timings", "chapter_1.json"))).toBe(false);
     const reuse = await ensureTextPage(config, dir, info, first, 1, "ja", engine, "digest-a");
     expect(reuse.pages[0]!.fingerprint).toBe(first.pages[0]!.fingerprint);
+  });
+
+  it("invalidates text and audio when a re-OCR changes the text, then reuses unchanged text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-text-change-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    const state = { title: info.title, totalPages: info.pageCount, pages: [] };
+
+    const firstEngine = new FakeOcrEngine("一つ目。");
+    await ensurePageOcr(config, dir, info, 1, false, firstEngine, "digest-a");
+    const first = await ensureTextPage(config, dir, info, state, 1, "ja", firstEngine, "digest-a");
+    expect(first.pages[0]!.fingerprint).toBeTruthy();
+
+    mkdirSync(join(dir, "audio"), { recursive: true });
+    mkdirSync(join(dir, "timings"), { recursive: true });
+    writeFileSync(join(dir, "audio", "chapter_1.mp3"), Buffer.from("old"));
+    writeFileSync(join(dir, "timings", "chapter_1.json"), "{}");
+
+    const secondEngine = new FakeOcrEngine("一つ目。二つ目。");
+    await ensurePageOcr(config, dir, info, 1, true, secondEngine, "digest-a");
+    const changed = await ensureTextPage(config, dir, info, first, 1, "ja", secondEngine, "digest-a");
+    expect(changed.pages[0]!.fingerprint).not.toBe(first.pages[0]!.fingerprint);
+    expect(existsSync(join(dir, "audio", "chapter_1.mp3"))).toBe(false);
+    expect(existsSync(join(dir, "timings", "chapter_1.json"))).toBe(false);
+
+    writeFileSync(join(dir, "audio", "chapter_1.mp3"), Buffer.from("new"));
+    writeFileSync(join(dir, "timings", "chapter_1.json"), "{\"fingerprint\":\"stub\"}");
+    const reuse = await ensureTextPage(config, dir, info, changed, 1, "ja", secondEngine, "digest-a");
+    expect(reuse.pages[0]!.fingerprint).toBe(changed.pages[0]!.fingerprint);
+    expect(existsSync(join(dir, "audio", "chapter_1.mp3"))).toBe(true);
+    expect(existsSync(join(dir, "timings", "chapter_1.json"))).toBe(true);
+  });
+});
+
+describe("loadTextState", () => {
+  it("uses the current pages.json title and page count while preserving cached pages", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-state-"));
+    const page = { pageNo: 1, text: "キャッシュ済み本文。", sentences: [], fingerprint: "f".repeat(64) };
+    writeFileSync(join(dir, "text.json"), JSON.stringify({ title: "古いタイトル", totalPages: 120, pages: [page] }));
+    const info: PdfInfo = {
+      path: join(dir, "source.pdf"),
+      title: "新しいタイトル",
+      pageCount: 90,
+      writingDirection: "vertical",
+      toc: [],
+      pages: [{ pageNo: 1, width: 100, height: 100, isSpread: false }],
+    };
+    const state = await loadTextState(dir, info);
+    expect(state.title).toBe("新しいタイトル");
+    expect(state.totalPages).toBe(90);
+    expect(state.pages).toEqual([page]);
   });
 });
