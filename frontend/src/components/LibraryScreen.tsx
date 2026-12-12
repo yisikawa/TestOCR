@@ -307,7 +307,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
             </p>
           </div>
           {foldersStatus === "loading" ? (
-            <p role="status" className="text-sm text-slate-400">フォルダを読み込み中…</p>
+            <p role="status" className="text-sm text-amber-300">フォルダを読み込み中…</p>
           ) : null}
           {foldersStatus === "error" ? (
             <div role="alert" className="rounded-lg bg-slate-900 p-3 text-sm text-red-300">
@@ -364,7 +364,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
         </form>
 
         {status === "loading" ? (
-          <p role="status" className="text-sm text-slate-400">
+          <p role="status" className="text-sm text-amber-300">
             検索中…
           </p>
         ) : null}
