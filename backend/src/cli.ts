@@ -9,6 +9,7 @@ import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
 import { downloadFile, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
 import { isFolderCacheFresh, loadFolderCache, saveFolderCache, type FolderCache } from "./folder-cache.js";
+import { createSerialQueue } from "./serial-queue.js";
 import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
@@ -575,7 +576,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   let current: CurrentBook = { slug, path: await readDrivePath(dir), dir, info, state: await loadTextState(dir, info) };
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
-  let queue: Promise<unknown> = Promise.resolve();
+  const queue = createSerialQueue();
 
   async function prepare(pageNo: number, prefetch: boolean, requestedAt: number, signal: AbortSignal): Promise<PlayerPage> {
     const { dir, info } = current;
@@ -699,13 +700,12 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         if (latestUser?.page === pageNo) latestUser = null;
       }
     };
-    const run = queue.then(start, start);
+    const run = queue.run(start);
     inFlight.set(pageNo, run);
     const cleanup = () => {
       if (inFlight.get(pageNo) === run) inFlight.delete(pageNo);
     };
     run.then(cleanup, cleanup);
-    queue = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -772,7 +772,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     latestUser = null;
     lastUserSeq = ++requestSeq;
     const requestedAt = Date.now();
-    const run = queue.then(async () => {
+    const run = queue.run(async () => {
       const queueWaitMs = Date.now() - requestedAt;
       const normalizedPath = normalizeDrivePath(path);
       const slash = normalizedPath.lastIndexOf("/");
@@ -819,7 +819,6 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       }));
       return { slug: current.slug, path: current.path, title: current.state.title, totalPages: current.info.pageCount };
     });
-    queue = run.then(() => undefined, () => undefined);
     return run;
   }
 
