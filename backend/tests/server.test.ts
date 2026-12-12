@@ -14,9 +14,17 @@ describe("server", () => {
     writeFileSync(join(audioDir, "chapter_1.mp3"), Buffer.alloc(5000, 1));
     const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
     writeFileSync(join(imageDir, "p1_0.jpg"), imageBytes);
+    const frontendDir = join(dir, "frontend");
+    mkdirSync(frontendDir, { recursive: true });
+    writeFileSync(
+      join(frontendDir, "index.html"),
+      '<!doctype html><html><head><link rel="manifest" href="/manifest.json"></head><body>player</body></html>',
+    );
+    writeFileSync(join(frontendDir, "manifest.json"), JSON.stringify({ name: "M0 Player" }));
     const prepared: number[] = [];
     const app = buildServer({
       audioDir,
+      frontendRoot: frontendDir,
       title: "吾輩は猫である",
       totalPages: 10,
       resolvePageImage: (pageNo, part) => {

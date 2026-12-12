@@ -12,7 +12,7 @@ import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type Rend
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
 import { buildVoiceProfile, GptSovitsEngine, sentenceCacheKey, synthesizeChapter, type PageTimings, type VoiceProfile } from "./tts.js";
-import { buildServer, type PlayerImage, type PlayerPage } from "./server.js";
+import { buildServer, defaultFrontendRoot, type PlayerImage, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
   const pages = new Set<number>();
@@ -600,12 +600,15 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     https = { key: readFileSync(config.tlsKeyPath, "utf8"), cert: readFileSync(config.tlsCertPath, "utf8") };
   }
   const host = https ? config.serveHost : "127.0.0.1";
+  const frontendRoot = defaultFrontendRoot();
+  if (!existsSync(frontendRoot)) throw new Error("frontend/dist が見つかりません。frontend で npm run build を実行してください");
   const app = buildServer({
     audioDir: join(dir, "audio"),
     title: state.title,
     totalPages: state.totalPages,
     resolvePageImage: (pageNo, part) => resolvePageImage(dir, info, pageNo, part),
     preparePage,
+    frontendRoot,
     https,
   });
   await gcCaches(config, dir, info, state);

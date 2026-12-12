@@ -14,7 +14,7 @@
 
 Google Drive の PDF をローカルに取得し、ローカル OCR でテキスト化し、GPT-SoVITS でページ単位の音声を生成して、スマホのプレイヤーで聴く。ページ半分の画像を再生中に表示する。
 
-現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（静的プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。残作業はフロントエンドのみ（§11）。
+現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。残作業はフロントエンドのみ（§11）。
 
 ## 2. 全体像
 
@@ -176,16 +176,17 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 - `images` は常に配列。描画失敗時は `[]`
 - **認証はない**（§10 の未決事項）
 
-## 6. プレイヤー（現行ワーキングツリー）
+## 6. プレイヤー（React + Vite）
 
+- 実装: React 19 + Vite + TypeScript + Tailwind CSS。`frontend/src/App.tsx`（UI・音声制御）と `frontend/src/player.ts`（半ページ・文表示の純ロジック）。`npm run build` で `frontend/dist` を生成し、Fastify が静的配信する（`server.ts` の `frontendRoot`、既定 `frontend/dist`）。開発時は `npm run dev` の Vite から `/api`・`/audio`・`/health` を 3001 にプロキシ
 - レイアウト: タイトル → 進捗 → ページ画像（`max-height: 70vh`、大きく表示）→ 現在文（小さく最大3行）→ 操作列
-- 操作: 前へ / 再生 / 次へ / 速度（0.75・1.0・1.25・1.5）/ ページ番号（3桁入力）
+- 操作: チャプタースキップアイコン（前へ・次へ）/ 再生・一時停止アイコン / 速度（0.75・1.0・1.25・1.5）/ ページ番号（3桁入力）
 - 前へ / 次へ は半ページ（`sentences[].part`）単位: 同一ページ内で次の半ページへシークし、端では前後ページへ移動（前ページへ戻るときは最後の半ページから再生）。`part` が付かないページではページ単位。進捗表示に `（1/2）` を併記
 - ±15秒の画面ボタンはない。MediaSession の `seekbackward` / `seekforward`（15秒）は残存
 - 画像: `prepare` 応答の `images` を全件先読みし、現在文の `part` が変わったときだけ差し替え。読み込み失敗時は画像を隠して音声・テキストを継続
-- 再生位置: `localStorage` キー `m0` に `{page, position}` を保存。10秒ごと・一時停止時・`pagehide` 時
-- ページ終了で次ページへ自動送り
-- PWA: `manifest.json`（`display: standalone`）と `apple-mobile-web-app-*` meta。サービスワーカー・オフライン再生は未実装
+- 再生位置: `localStorage` キー `m0` に `{page, position}` を保存。10秒ごと・一時停止時・`pagehide` 時。速度は `m0:speed` に保存
+- ページ終了で次ページへ自動送り。準備失敗時はエラーと「再試行」を表示
+- PWA: `frontend/public/manifest.json`（`display: standalone`）と `apple-mobile-web-app-*` meta。サービスワーカー・オフライン再生は未実装
 - 注: 旧 v2（Git 履歴）のプレイヤー要件（0.5〜3.0倍、±15秒ボタン等）とは異なる
 
 ## 7. キャッシュと無効化

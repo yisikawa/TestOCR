@@ -18,9 +18,13 @@
 cd backend
 npm install
 Copy-Item .env.example .env
+cd ..\frontend
+npm install
 ollama pull glm-ocr
 # .env を編集する（必要ならパスを環境に合わせる）
 ```
+
+`start.bat` は frontend の `npm install`（未実施時）と `npm run build` を自動実行します。
 
 `data/`、`.env`、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `backend` から実行する前提の相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
 
@@ -110,10 +114,22 @@ ollama list   # glm-ocr があることを確認
 
 ## コマンド
 
+### backend
+
 ```powershell
+cd backend
 npm test        # Vitest
 npm run build   # 型検査（tsc --noEmit）
 npx tsx src/cli.ts doctor   # 外部ツール・Ollama（glm-ocr）・GPT-SoVITS の疎通確認
+```
+
+### frontend
+
+```powershell
+cd frontend
+npm test        # プレイヤーのロジックテスト（Vitest）
+npm run build   # tsc --noEmit + vite build → frontend/dist
+npm run dev     # Vite dev server。 /api・/audio・/health は https://127.0.0.1:3001 にプロキシ
 ```
 
 ## HTTPS 配信（Fastify + mkcert）
@@ -146,7 +162,7 @@ $env:M0_SERVE_HOST = "0.0.0.0"
 npx tsx src/cli.ts serve --slug m0-book --port 3001
 ```
 
-リポジトリルートの `start.bat` を使う場合は、この設定と起動をまとめて行います（Caddy の起動は不要）。停止は同じ場所の `quit.bat` で、Player / GPT-SoVITS をまとめて停止できます（Ollama は停止しません）。
+リポジトリルートの `start.bat` を使う場合は、この設定と起動をまとめて行います（Caddy の起動は不要）。停止は同じ場所の `quit.bat` で、Player / GPT-SoVITS をまとめて停止できます（Ollama は停止しません）。手動で `serve` する場合は、事前に `cd frontend; npm run build` で `frontend/dist` を生成してください。`start.bat` はこのビルドを自動実行します。
 
 ### 3. 動作確認と iPhone への追加
 
@@ -166,11 +182,13 @@ backend/
   src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
   tests/          # Vitest
 frontend/
-  index.html      # プレイヤー（Fastify が静的配信）
-  manifest.json   # PWA マニフェスト
+  index.html      # Vite エントリ
+  src/            # React プレイヤー（App.tsx / player.ts）
+  public/         # manifest.json（PWA）
+  dist/           # ビルド成果物（Fastify が静的配信。.gitignore 済み）
 ```
 
-バックエンドは `frontend/` を静的配信します。中間成果物は `data/m0/<slug>/` 配下の JSON と音声ファイルに保存します。
+バックエンドは `frontend/dist` を静的配信します。`start.bat` がビルドを自動実行します。中間成果物は `data/m0/<slug>/` 配下の JSON と音声ファイルに保存します。
 
 ## Drive ソース
 

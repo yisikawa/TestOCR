@@ -58,14 +58,26 @@ if not exist "%ROOT%\backend\.env" (
     copy /y "%ROOT%\backend\.env.example" "%ROOT%\backend\.env" >nul
 )
 
+if not exist "%ROOT%\frontend\package.json" (
+    echo [NG] frontend が見つかりません: %ROOT%
+    goto :fail
+)
+if not exist "%ROOT%\frontend\node_modules" (
+    echo [setup] frontend の依存をインストールします...
+    pushd "%ROOT%\frontend"
+    call npm install
+    if errorlevel 1 (popd & echo [NG] npm install に失敗しました & goto :fail)
+    popd
+)
+
 rem ---------------- 1. Ollama ----------------
 curl -s -f --max-time 3 http://127.0.0.1:11434/api/tags >nul 2>&1
 if errorlevel 1 (
-    echo [1/3] Ollama を起動します...
+    echo [1/4] Ollama を起動します...
     start "" /b ollama serve >nul 2>&1
     call :wait_http "http://127.0.0.1:11434/api/tags" 20
 ) else (
-    echo [1/3] Ollama: OK
+    echo [1/4] Ollama: OK
 )
 ollama list 2>nul | findstr /i "glm-ocr" >nul
 if errorlevel 1 echo       警告: glm-ocr が未導入です。ollama pull glm-ocr を実行してください。
@@ -73,19 +85,26 @@ if errorlevel 1 echo       警告: glm-ocr が未導入です。ollama pull glm-
 rem ---------------- 2. GPT-SoVITS ----------------
 call :is_listening 9880
 if not errorlevel 1 (
-    echo [2/3] GPT-SoVITS: 既に起動中 ^(9880^)
+    echo [2/4] GPT-SoVITS: 既に起動中 ^(9880^)
 ) else (
-    echo [2/3] GPT-SoVITS を起動します ^(モデルのロードに数十秒かかります^)...
+    echo [2/4] GPT-SoVITS を起動します ^(モデルのロードに数十秒かかります^)...
     start "GPT-SoVITS API" /D "%GSV_HOME%" cmd /k %GSV_PY% api_v2.py -a 127.0.0.1 -p 9880 -c GPT_SoVITS/configs/tts_infer.yaml
     call :wait_http "http://127.0.0.1:9880/docs" 120
 )
 
-rem ---------------- 3. Player ----------------
+rem ---------------- 3. Frontend build ----------------
+echo [3/4] フロントエンドをビルドします...
+pushd "%ROOT%\frontend"
+call npm run build
+if errorlevel 1 (popd & echo [NG] フロントエンドのビルドに失敗しました & goto :fail)
+popd
+
+rem ---------------- 4. Player ----------------
 call :is_listening %APP_PORT%
 if not errorlevel 1 (
-    echo [3/3] プレイヤー: 既に起動中 ^(%APP_PORT%^)
+    echo [4/4] プレイヤー: 既に起動中 ^(%APP_PORT%^)
 ) else (
-    echo [3/3] プレイヤーを起動します ^(HTTPS port %APP_PORT%^)...
+    echo [4/4] プレイヤーを起動します ^(HTTPS port %APP_PORT%^)...
     start "TestOCR M0 Player" /D "%ROOT%\backend" cmd /k npx tsx src/cli.ts serve --slug %SLUG% --port %APP_PORT%
     call :wait_http "https://127.0.0.1:%APP_PORT%/health" 60 -k
 )
