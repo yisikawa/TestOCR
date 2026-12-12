@@ -13,6 +13,20 @@ export interface DriveFile {
   md5: string | null;
 }
 
+export interface DriveFolder {
+  name: string;
+  path: string;
+}
+
+export function normalizeDrivePath(path: string): string {
+  const segments = path
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".");
+  if (segments.some((segment) => segment === "..")) throw new Error("invalid folder path");
+  return segments.join("/");
+}
+
 export function parseLsjson(payload: string): DriveFile[] {
   return (JSON.parse(payload) as Array<Record<string, unknown>>).map((row) => ({
     path: String(row.Path),
@@ -37,12 +51,27 @@ function remotePath(config: M0Config, path: string): string {
   return `${config.gdriveRemote.replace(/:$/, "")}:${path.replace(/^\/+/, "")}`;
 }
 
-export async function listPdfs(config: M0Config, runner: Runner): Promise<DriveFile[]> {
-  const root = config.gdriveRoot.replace(/^\/+|\/+$/g, "");
-  const target = root ? `${config.gdriveRemote.replace(/:$/, "")}:${root}` : config.gdriveRemote;
+export async function listPdfs(config: M0Config, runner: Runner, rootOverride?: string): Promise<DriveFile[]> {
+  const root = rootOverride === undefined
+    ? normalizeDrivePath(config.gdriveRoot)
+    : normalizeDrivePath(rootOverride);
+  const target = remotePath(config, root);
   const result = await runner("rclone", ["lsjson", target, "--recursive", "--files-only", "--include", "*.pdf", "--hash"]);
   const files = parseLsjson(result.stdout);
   return root ? files.map((file) => ({ ...file, path: `${root}/${file.path}` })) : files;
+}
+
+export async function listSubfolders(config: M0Config, runner: Runner, path: string): Promise<DriveFolder[]> {
+  const normalized = normalizeDrivePath(path);
+  const result = await runner("rclone", ["lsjson", remotePath(config, normalized), "--dirs-only", "--max-depth", "1"]);
+  const rows = JSON.parse(result.stdout) as Array<Record<string, unknown>>;
+  return rows
+    .filter((row) => row.IsDir === true)
+    .map((row) => {
+      const name = String(row.Name);
+      return { name, path: normalized ? `${normalized}/${name}` : name };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
 }
 
 export async function downloadFile(config: M0Config, file: DriveFile, dest: string, runner: Runner): Promise<void> {

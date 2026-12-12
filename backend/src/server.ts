@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import swagger from "@fastify/swagger";
 import { Type } from "@sinclair/typebox";
+import { normalizeDrivePath } from "./drive.js";
 
 export interface PlayerSentence { text: string; startMs: number; endMs: number; part?: number }
 export interface PlayerImage { part: number; url: string }
@@ -30,13 +31,16 @@ const ErrorSchema = Type.Object({ error: Type.String() });
 
 export interface BookSummary { slug: string; path?: string; title: string; totalPages: number }
 export interface DriveSearchFile { path: string; name: string; size: number; modifiedAt: string; slug: string }
+export interface DriveFolderEntry { name: string; path: string }
+export interface DriveFolderListing { path: string; parent: string | null; folders: DriveFolderEntry[] }
 
 export interface BuildServerOptions {
   getBook: () => BookSummary;
   getAudioDir: () => string;
   resolvePageImage: (pageNo: number, part: number) => string | null;
   preparePage: (pageNo: number) => Promise<PlayerPage>;
-  searchDrive?: (query: string) => Promise<DriveSearchFile[]>;
+  searchDrive?: (query: string, folder?: string) => Promise<DriveSearchFile[]>;
+  listDriveFolders?: (path: string) => Promise<DriveFolderListing>;
   selectBook?: (path: string) => Promise<BookSummary | null>;
   frontendRoot?: string;
   https?: { key: string; cert: string };
@@ -61,12 +65,36 @@ export function buildServer(options: BuildServerOptions) {
     app.get("/health", async () => ({ status: "ok" }));
     app.get("/api/openapi.json", async () => app.swagger());
     app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => options.getBook());
+    app.get("/api/drive/folders", async (request, reply) => {
+      if (!options.listDriveFolders) return reply.code(404).send({ error: "not found" });
+      const { path } = request.query as { path?: unknown };
+      const folderPath = typeof path === "string" ? path : "";
+      try {
+        normalizeDrivePath(folderPath);
+      } catch {
+        return reply.code(400).send({ error: "invalid folder" });
+      }
+      try {
+        return await options.listDriveFolders(folderPath);
+      } catch (error) {
+        return reply.code(500).send({ error: error instanceof Error ? error.message : "folders failed" });
+      }
+    });
     app.get("/api/drive/search", async (request, reply) => {
       if (!options.searchDrive) return reply.code(404).send({ error: "not found" });
-      const { q } = request.query as { q?: string };
+      const { q, folder } = request.query as { q?: unknown; folder?: unknown };
       const query = typeof q === "string" ? q : "";
+      let folderPath: string | undefined;
+      if (typeof folder === "string") {
+        try {
+          normalizeDrivePath(folder);
+        } catch {
+          return reply.code(400).send({ error: "invalid folder" });
+        }
+        folderPath = folder;
+      }
       try {
-        return { files: await options.searchDrive(query) };
+        return { files: await options.searchDrive(query, folderPath) };
       } catch (error) {
         return reply.code(500).send({ error: error instanceof Error ? error.message : "search failed" });
       }

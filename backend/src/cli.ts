@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
-import { downloadFile, listPdfs, normalizeSearch, verifyDownload, type DriveFile } from "./drive.js";
+import { downloadFile, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
 import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
@@ -626,8 +626,8 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     return run;
   }
 
-  async function searchDrive(query: string): Promise<DriveSearchFile[]> {
-    const files = await listPdfs(config, defaultRunner);
+  async function searchDrive(query: string, folder?: string): Promise<DriveSearchFile[]> {
+    const files = await listPdfs(config, defaultRunner, folder);
     const normalized = normalizeSearch(query);
     return files
       .filter((file) => !normalized || normalizeSearch(file.path).includes(normalized))
@@ -635,10 +635,20 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       .map((file) => ({ path: file.path, name: file.name, size: file.size, modifiedAt: file.mtime, slug: slugForFile(file) }));
   }
 
+  async function listFolders(path: string): Promise<{ path: string; parent: string | null; folders: DriveFolder[] }> {
+    const normalized = normalizeDrivePath(path);
+    const folders = await listSubfolders(config, defaultRunner, normalized);
+    const parent = normalized === "" ? null : normalized.includes("/") ? normalized.slice(0, normalized.lastIndexOf("/")) : "";
+    return { path: normalized, parent, folders };
+  }
+
   async function selectBook(path: string): Promise<BookSummary | null> {
     const run = queue.then(async () => {
-      const files = await listPdfs(config, defaultRunner);
-      const file = files.find((item) => item.path === path);
+      const normalizedPath = normalizeDrivePath(path);
+      const slash = normalizedPath.lastIndexOf("/");
+      const dir = slash === -1 ? "" : normalizedPath.slice(0, slash);
+      const files = await listPdfs(config, defaultRunner, dir);
+      const file = files.find((item) => item.path === normalizedPath);
       if (!file) return null;
       const nextSlug = slugForFile(file);
       const nextDir = bookDir(config, nextSlug);
@@ -677,6 +687,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     resolvePageImage: (pageNo, part) => resolvePageImage(current.dir, current.info, pageNo, part),
     preparePage,
     searchDrive,
+    listDriveFolders: listFolders,
     selectBook,
     frontendRoot,
     https,

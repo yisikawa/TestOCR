@@ -174,4 +174,56 @@ describe("server", () => {
     expect(repeated.json()).toEqual({ files: [] });
     await app.close();
   });
+
+  it("lists drive folders and rejects traversal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-server-folders-"));
+    const frontendDir = join(dir, "frontend");
+    writeFrontend(frontendDir);
+    const app = buildServer({
+      getBook: () => ({ slug: "b1", title: "本", totalPages: 1 }),
+      getAudioDir: () => join(dir, "audio"),
+      frontendRoot: frontendDir,
+      resolvePageImage: () => null,
+      preparePage: async (pageNo) => ({ pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] }),
+      listDriveFolders: async (path) => ({
+        path,
+        parent: path === "" ? null : "",
+        folders: [{ name: "Doc", path: "Doc" }],
+      }),
+      searchDrive: async () => [],
+    });
+    await app.ready();
+    const root = await app.inject({ method: "GET", url: "/api/drive/folders" });
+    expect(root.statusCode).toBe(200);
+    expect(root.json()).toEqual({ path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] });
+    const nested = await app.inject({ method: "GET", url: "/api/drive/folders?path=Doc" });
+    expect(nested.json()).toMatchObject({ path: "Doc" });
+    const bad = await app.inject({ method: "GET", url: "/api/drive/folders?path=Doc/../x" });
+    expect(bad.statusCode).toBe(400);
+    await app.close();
+  });
+
+  it("passes the folder to search and treats an array folder as absent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-server-search-folder-"));
+    const frontendDir = join(dir, "frontend");
+    writeFrontend(frontendDir);
+    const calls: Array<{ query: string; folder?: string }> = [];
+    const app = buildServer({
+      getBook: () => ({ slug: "b1", title: "本", totalPages: 1 }),
+      getAudioDir: () => join(dir, "audio"),
+      frontendRoot: frontendDir,
+      resolvePageImage: () => null,
+      preparePage: async (pageNo) => ({ pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] }),
+      searchDrive: async (query, folder) => {
+        calls.push({ query, folder });
+        return [];
+      },
+    });
+    await app.ready();
+    await app.inject({ method: "GET", url: "/api/drive/search?q=ai&folder=Doc%2F2024books" });
+    await app.inject({ method: "GET", url: "/api/drive/search?q=ai&folder=a&folder=b" });
+    expect(calls[0]).toEqual({ query: "ai", folder: "Doc/2024books" });
+    expect(calls[1]).toEqual({ query: "ai", folder: undefined });
+    await app.close();
+  });
 });
