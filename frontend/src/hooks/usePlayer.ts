@@ -307,7 +307,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     onPause: handlePause,
     onTimeUpdate: handleTimeUpdate,
     onEnded: handleEnded,
-  });
+  }, bookSlug);
 
   const parts = partsInPage(sentences);
   const navPart = shownPartForNav(parts, shownPart);

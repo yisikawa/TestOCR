@@ -7,11 +7,14 @@ export interface AudioEventHandlers {
   onEnded: () => void;
 }
 
-// Binds the audio element's events once; handlers are read through a ref so the
-// listeners always call the latest closures without rebinding.
+// Binds the audio element's events once it exists; handlers are read through a
+// ref so the listeners always call the latest closures without rebinding.
+// `bindKey` must change when the element first appears (e.g. the book slug):
+// the player mounts before the book (and therefore the <audio>) is rendered.
 export function useAudioElementEvents(
   audioRef: RefObject<HTMLAudioElement | null>,
   handlers: AudioEventHandlers,
+  bindKey: unknown,
 ): void {
   const handlersRef = useRef(handlers);
   useEffect(() => {
@@ -35,5 +38,5 @@ export function useAudioElementEvents(
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("ended", onEnded);
     };
-  }, [audioRef]);
+  }, [audioRef, bindKey]);
 }

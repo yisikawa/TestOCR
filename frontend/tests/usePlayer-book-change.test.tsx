@@ -23,8 +23,11 @@ function makePage(pageNo: number): PlayerPage {
   return {
     pageNo,
     audioUrl: `/audio/${pageNo}.mp3`,
-    durationMs: 1000,
-    sentences: [{ text: "一文目。", startMs: 0, endMs: 1000, part: 0 }],
+    durationMs: 2000,
+    sentences: [
+      { text: "一文目。", startMs: 0, endMs: 1000, part: 0 },
+      { text: "二文目。", startMs: 1000, endMs: 2000, part: 0 },
+    ],
     images: [],
   };
 }
@@ -56,7 +59,32 @@ afterEach(() => {
   vi.mocked(preparePage).mockReset();
 });
 
+function LateHarness({ book }: { book: BookInfo | null }) {
+  const controller = usePlayer(book, { autoAdvance: false });
+  return (
+    <div>
+      <span data-testid="sentence">{controller.sentenceText}</span>
+      {book ? <audio ref={controller.audioRef} /> : null}
+    </div>
+  );
+}
+
 describe("usePlayer book changes", () => {
+  it("binds audio events when the element appears with the book", async () => {
+    const { rerender } = render(<LateHarness book={null} />);
+    rerender(<LateHarness book={{ slug: "a", title: "A", totalPages: 5 }} />);
+    await flush();
+    expect(screen.getByTestId("sentence").textContent).toBe("一文目。");
+
+    act(() => {
+      const audio = document.querySelector("audio") as HTMLAudioElement;
+      Object.defineProperty(audio, "currentTime", { value: 1.2, configurable: true });
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+
+    expect(screen.getByTestId("sentence").textContent).toBe("二文目。");
+  });
+
   it("loads the saved page when switching books", async () => {
     localStorage.setItem("m0:progress:b2", JSON.stringify({ page: 3, position: 0 }));
     const { rerender } = render(<Harness book={{ slug: "a", title: "A", totalPages: 5 }} />);
