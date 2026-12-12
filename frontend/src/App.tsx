@@ -350,7 +350,7 @@ export default function App() {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col gap-3 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
       <header>
-        <h1 className="text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
+        <h1 className="text-base font-medium leading-snug [overflow-wrap:anywhere]">
           {book?.title ?? "読み込み中…"}
         </h1>
         <p className="mt-1 text-sm text-slate-400">{progress}</p>
