@@ -326,7 +326,7 @@ describe("LibraryScreen", () => {
     render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
     expect(await screen.findByText("サブフォルダはありません")).toBeTruthy();
     expect(screen.getByText("検索フォルダ: Drive")).toBeTruthy();
-    expect(fetchDriveFolders).toHaveBeenCalledWith("");
+    expect(fetchDriveFolders).toHaveBeenCalledWith("", false);
   });
 
   it("opens a folder and enables going up", async () => {
@@ -338,7 +338,7 @@ describe("LibraryScreen", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Doc" }));
     expect(await screen.findByText("検索フォルダ: Drive / Doc")).toBeTruthy();
-    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc");
+    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc", false);
 
     const up = screen.getByRole("button", { name: "上へ" }) as HTMLButtonElement;
     await waitFor(() => expect(up.disabled).toBe(false));
@@ -358,7 +358,7 @@ describe("LibraryScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "上へ" }));
     expect(await screen.findByText("検索フォルダ: Drive / Doc")).toBeTruthy();
-    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc");
+    expect(fetchDriveFolders).toHaveBeenLastCalledWith("Doc", false);
     expect(screen.getByRole("button", { name: "2024books" })).toBeTruthy();
   });
 
@@ -439,6 +439,14 @@ describe("LibraryScreen", () => {
     submitSearch("本");
     await screen.findByText("本.pdf");
     expect(screen.queryByText("このフォルダのPDF")).toBeNull();
+  });
+
+  it("refreshes the folder list on demand", async () => {
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    await screen.findByText("検索フォルダ: Drive");
+
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    await waitFor(() => expect(fetchDriveFolders).toHaveBeenLastCalledWith("", true));
   });
 
   it("opens the confirm dialog from the folder PDF list", async () => {

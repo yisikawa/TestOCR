@@ -61,9 +61,12 @@ export function preparePage(pageNo: number, prefetch = false): Promise<PlayerPag
   );
 }
 
-export function fetchDriveFolders(path: string): Promise<DriveFolderListing> {
-  const suffix = path ? `?path=${encodeURIComponent(path)}` : "";
-  return request<DriveFolderListing>(`/api/drive/folders${suffix}`, { method: "GET" }, 30_000);
+export function fetchDriveFolders(path: string, refresh = false): Promise<DriveFolderListing> {
+  const params = new URLSearchParams();
+  if (path) params.set("path", path);
+  if (refresh) params.set("refresh", "1");
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<DriveFolderListing>(`/api/drive/folders${suffix}`, { method: "GET" }, 120_000);
 }
 
 export async function searchDrive(query: string, folder?: string): Promise<DriveFile[]> {

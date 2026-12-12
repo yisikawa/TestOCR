@@ -83,6 +83,15 @@ Library 画面で Drive 全体から本を探せるよう、検索フォルダ�
 - ネストしたパスは親フォルダのみの一覧で済むが、Drive ルート直下の PDF（親が `""`）は Drive 全体の一覧を必要とする。
 - 見つからない場合は従来どおり 404。
 
+### 4.4 フォルダツリーのキャッシュ
+
+- 初回のフォルダ一覧取得時に `gdrive:` 全体を `rclone lsjson --dirs-only --recursive` で1回走査し、`data/m0/drive-folders.json` に保存する。
+- 形式: `{updatedAt: <epoch ms>, folders: {<親パス>: [{name, path}]}}`。Drive ルートは `""`。
+- 有効期限は7日。期限切れの次の取得で再走査する。
+- `GET /api/drive/folders` に `refresh=1`（または `true`）を付けると再走査する。非文字列の `refresh` は false 扱い。
+- 再走査に失敗しても保存データがあればそれを返し、保存データがない場合のみ 500 とする。
+- 検索はファイル一覧の鮮度を優先し、従来どおり都度 rclone で列挙する。
+
 ## 5. 実装上の制約
 
 - 既存の localStorage キー（`m0:speed`、`m0:progress:<slug>`、`m0:settings`、旧 `m0`）は変更しない。フォルダ選択は永続化しない。

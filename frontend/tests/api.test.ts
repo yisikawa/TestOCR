@@ -57,6 +57,16 @@ describe("api", () => {
     );
   });
 
+  it("requests a folder refresh", async () => {
+    const fetchMock = mockFetch(200, { path: "Doc", parent: "", folders: [] });
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchDriveFolders("Doc", true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/drive/folders?path=Doc&refresh=1",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
   it("lists a folder's PDFs sorted and limited", async () => {
     const files = Array.from({ length: 12 }, (_, index) => ({
       path: `Doc/${index}.pdf`,

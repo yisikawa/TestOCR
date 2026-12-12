@@ -136,7 +136,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
     }
   }, []);
 
-  const loadFolders = useCallback(async (path: string) => {
+  const loadFolders = useCallback(async (path: string, refresh = false) => {
     const id = ++folderIdRef.current;
     folderFilesIdRef.current += 1;
     setFolderFiles([]);
@@ -144,7 +144,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
     setFoldersStatus("loading");
     setFoldersError(null);
     try {
-      const listing = await fetchDriveFolders(path);
+      const listing = await fetchDriveFolders(path, refresh);
       if (id !== folderIdRef.current) return;
       setFolderPath(listing.path);
       setFolderParent(listing.parent);
@@ -362,6 +362,14 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
             <p className="min-w-0 flex-1 truncate text-sm text-slate-300">
               検索フォルダ: Drive{folderPath ? ` / ${folderPath.split("/").join(" / ")}` : ""}
             </p>
+            <button
+              type="button"
+              onClick={() => void loadFolders(folderPath, true)}
+              disabled={foldersStatus === "loading"}
+              className="min-h-11 rounded-lg bg-slate-800 px-3 text-sm font-medium text-slate-100 transition active:bg-slate-700 disabled:opacity-50"
+            >
+              更新
+            </button>
           </div>
           {foldersStatus === "loading" ? (
             <p role="status" className="text-sm text-amber-300">フォルダを読み込み中…</p>

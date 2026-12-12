@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { downloadFile, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload } from "../src/drive.js";
+import { downloadFile, listFolderPaths, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload } from "../src/drive.js";
 
 const payload = JSON.stringify([
   { Path: "小説/吾輩は猫である.pdf", Name: "吾輩は猫である.pdf", Size: 3, ModTime: "2026-12-10T00:00:00Z", Hashes: { MD5: "900150983cd24fb0d6963f7d28e17f72" } },
@@ -54,7 +54,25 @@ describe("drive", () => {
     expect(calls[0]).toEqual(["lsjson", "gdrive:", "--dirs-only", "--max-depth", "1"]);
   });
 
-  it("normalizes paths and rejects traversal", () => {
+  it("lists every folder recursively in one call", async () => {
+  const calls: string[][] = [];
+  const config = loadConfig({ M0_GDRIVE_REMOTE: "gdrive:" });
+  const paths = await listFolderPaths(config, async (_cmd, args) => {
+    calls.push(args);
+    return {
+      stdout: JSON.stringify([
+        { Name: "Doc", Path: "Doc", IsDir: true },
+        { Name: "2024books", Path: "Doc/2024books", IsDir: true },
+        { Name: "x.pdf", Path: "Doc/x.pdf", IsDir: false },
+      ]),
+      stderr: "",
+    };
+  });
+  expect(paths).toEqual(["Doc", "Doc/2024books"]);
+  expect(calls[0]).toEqual(["lsjson", "gdrive:", "--dirs-only", "--recursive"]);
+});
+
+it("normalizes paths and rejects traversal", () => {
     expect(normalizeDrivePath("/Doc//2024books/")).toBe("Doc/2024books");
     expect(normalizeDrivePath("./Doc/./a")).toBe("Doc/a");
     expect(() => normalizeDrivePath("Doc/../secret")).toThrow(/invalid folder path/);

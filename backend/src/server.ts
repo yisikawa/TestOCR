@@ -40,7 +40,7 @@ export interface BuildServerOptions {
   resolvePageImage: (pageNo: number, part: number) => string | null;
   preparePage: (pageNo: number, prefetch?: boolean) => Promise<PlayerPage>;
   searchDrive?: (query: string, folder?: string) => Promise<DriveSearchFile[]>;
-  listDriveFolders?: (path: string) => Promise<DriveFolderListing>;
+  listDriveFolders?: (path: string, refresh?: boolean) => Promise<DriveFolderListing>;
   selectBook?: (path: string) => Promise<BookSummary | null>;
   frontendRoot?: string;
   https?: { key: string; cert: string };
@@ -67,15 +67,16 @@ export function buildServer(options: BuildServerOptions) {
     app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => options.getBook());
     app.get("/api/drive/folders", async (request, reply) => {
       if (!options.listDriveFolders) return reply.code(404).send({ error: "not found" });
-      const { path } = request.query as { path?: unknown };
+      const { path, refresh } = request.query as { path?: unknown; refresh?: unknown };
       const folderPath = typeof path === "string" ? path : "";
+      const refreshFolders = typeof refresh === "string" && (refresh === "1" || refresh === "true");
       try {
         normalizeDrivePath(folderPath);
       } catch {
         return reply.code(400).send({ error: "invalid folder" });
       }
       try {
-        return await options.listDriveFolders(folderPath);
+        return await options.listDriveFolders(folderPath, refreshFolders);
       } catch (error) {
         return reply.code(500).send({ error: error instanceof Error ? error.message : "folders failed" });
       }

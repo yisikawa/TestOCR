@@ -7,7 +7,8 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
-import { downloadFile, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
+import { downloadFile, listFolderPaths, listPdfs, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
+import { buildFolderTree, isFolderCacheFresh, loadFolderCache, saveFolderCache, type FolderCache } from "./folder-cache.js";
 import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
@@ -665,9 +666,37 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
       .map((file) => ({ path: file.path, name: file.name, size: file.size, modifiedAt: file.mtime, slug: slugForFile(file) }));
   }
 
-  async function listFolders(path: string): Promise<{ path: string; parent: string | null; folders: DriveFolder[] }> {
+  const folderCacheFile = join(config.dataDir, "drive-folders.json");
+  let folderCache: FolderCache | null | undefined;
+  let folderScan: Promise<FolderCache> | null = null;
+
+  async function scanFolders(): Promise<FolderCache> {
+    if (folderScan) return folderScan;
+    folderScan = (async () => {
+      const paths = await listFolderPaths(config, defaultRunner);
+      const cache = { updatedAt: Date.now(), folders: buildFolderTree(paths) };
+      await saveFolderCache(folderCacheFile, cache);
+      folderCache = cache;
+      return cache;
+    })().finally(() => {
+      folderScan = null;
+    });
+    return folderScan;
+  }
+
+  async function listFolders(path: string, refresh = false): Promise<{ path: string; parent: string | null; folders: DriveFolder[] }> {
     const normalized = normalizeDrivePath(path);
-    const folders = await listSubfolders(config, defaultRunner, normalized);
+    if (folderCache === undefined) folderCache = await loadFolderCache(folderCacheFile);
+    let cache = folderCache;
+    if (refresh || !cache || !isFolderCacheFresh(cache)) {
+      try {
+        cache = await scanFolders();
+      } catch (error) {
+        // Serve the saved tree if a refresh fails; only fail when there is none.
+        if (!cache) throw error;
+      }
+    }
+    const folders = cache?.folders[normalized] ?? [];
     const parent = normalized === "" ? null : normalized.includes("/") ? normalized.slice(0, normalized.lastIndexOf("/")) : "";
     return { path: normalized, parent, folders };
   }

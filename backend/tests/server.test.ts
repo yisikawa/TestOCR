@@ -182,17 +182,21 @@ describe("server", () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-server-folders-"));
     const frontendDir = join(dir, "frontend");
     writeFrontend(frontendDir);
+    const folderCalls: Array<{ path: string; refresh?: boolean }> = [];
     const app = buildServer({
       getBook: () => ({ slug: "b1", title: "本", totalPages: 1 }),
       getAudioDir: () => join(dir, "audio"),
       frontendRoot: frontendDir,
       resolvePageImage: () => null,
       preparePage: async (pageNo) => ({ pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] }),
-      listDriveFolders: async (path) => ({
-        path,
-        parent: path === "" ? null : "",
-        folders: [{ name: "Doc", path: "Doc" }],
-      }),
+      listDriveFolders: async (path, refresh) => {
+        folderCalls.push({ path, refresh });
+        return {
+          path,
+          parent: path === "" ? null : "",
+          folders: [{ name: "Doc", path: "Doc" }],
+        };
+      },
       searchDrive: async () => [],
     });
     await app.ready();
@@ -201,6 +205,12 @@ describe("server", () => {
     expect(root.json()).toEqual({ path: "", parent: null, folders: [{ name: "Doc", path: "Doc" }] });
     const nested = await app.inject({ method: "GET", url: "/api/drive/folders?path=Doc" });
     expect(nested.json()).toMatchObject({ path: "Doc" });
+    const refreshed = await app.inject({ method: "GET", url: "/api/drive/folders?refresh=1" });
+    expect(refreshed.statusCode).toBe(200);
+    expect(folderCalls.at(-1)).toEqual({ path: "", refresh: true });
+    const repeated = await app.inject({ method: "GET", url: "/api/drive/folders?refresh=1&refresh=0" });
+    expect(repeated.statusCode).toBe(200);
+    expect(folderCalls.at(-1)).toEqual({ path: "", refresh: false });
     const bad = await app.inject({ method: "GET", url: "/api/drive/folders?path=Doc/../x" });
     expect(bad.statusCode).toBe(400);
     await app.close();
