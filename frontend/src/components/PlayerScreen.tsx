@@ -1,4 +1,5 @@
 import { SPEED_OPTIONS, type PlayerController } from "../hooks/usePlayer";
+import type { AppSettings, TextSize } from "../lib/storage";
 import type { BookInfo } from "../player";
 import { MenuIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./icons";
 
@@ -9,13 +10,20 @@ const iconButtonClass =
 const primaryIconButtonClass =
   "flex h-11 w-12 items-center justify-center rounded-lg bg-indigo-600 text-white transition active:bg-indigo-500";
 
+const TEXT_SIZE_CLASS: Record<TextSize, string> = {
+  sm: "text-sm",
+  md: "text-base",
+  lg: "text-lg",
+};
+
 export interface PlayerScreenProps {
   book: BookInfo;
   onOpenMenu: () => void;
   controller: PlayerController;
+  settings: AppSettings;
 }
 
-export function PlayerScreen({ book, onOpenMenu, controller }: PlayerScreenProps) {
+export function PlayerScreen({ book, onOpenMenu, controller, settings }: PlayerScreenProps) {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col gap-3 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
       <header className="flex items-start justify-between gap-2">
@@ -38,17 +46,20 @@ export function PlayerScreen({ book, onOpenMenu, controller }: PlayerScreenProps
         <img
           src={controller.currentImage.url}
           alt="ページ"
-          className="mx-auto block max-h-[70vh] w-full rounded-xl bg-slate-950 object-contain"
+          style={{ maxHeight: `${settings.imageHeight}vh` }}
+          className="mx-auto block w-full rounded-xl bg-slate-950 object-contain"
           onError={() => controller.setImageError(true)}
         />
       ) : null}
 
-      <p
-        className="min-h-[3.6em] rounded-lg bg-slate-800 p-3 text-sm leading-relaxed line-clamp-3"
-        aria-live="polite"
-      >
-        {controller.sentenceText}
-      </p>
+      {settings.showText ? (
+        <p
+          className={`min-h-[3.6em] rounded-lg bg-slate-800 p-3 ${TEXT_SIZE_CLASS[settings.textSize]} leading-relaxed line-clamp-3`}
+          aria-live="polite"
+        >
+          {controller.sentenceText}
+        </p>
+      ) : null}
 
       {controller.error ? (
         <div className="rounded-lg bg-red-950/60 p-3 text-sm text-red-200">
