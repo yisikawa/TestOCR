@@ -34,8 +34,8 @@ echo ========================================
 echo.
 
 rem ---------------- prerequisites ----------------
-if not exist "%ROOT%\spikes\m0\package.json" (
-    echo [NG] spikes\m0 が見つかりません: %ROOT%
+if not exist "%ROOT%\backend\package.json" (
+    echo [NG] backend が見つかりません: %ROOT%
     goto :fail
 )
 if not exist "%GSV_PY%" (
@@ -53,9 +53,9 @@ if not exist "%KEY%" (
 where node >nul 2>&1 || (echo [NG] node が PATH にありません & goto :fail)
 where curl >nul 2>&1 || (echo [NG] curl が PATH にありません & goto :fail)
 
-if not exist "%ROOT%\spikes\m0\.env" (
+if not exist "%ROOT%\backend\.env" (
     echo [setup] .env が無いため .env.example からコピーします
-    copy /y "%ROOT%\spikes\m0\.env.example" "%ROOT%\spikes\m0\.env" >nul
+    copy /y "%ROOT%\backend\.env.example" "%ROOT%\backend\.env" >nul
 )
 
 rem ---------------- 1. Ollama ----------------
@@ -86,7 +86,7 @@ if not errorlevel 1 (
     echo [3/3] プレイヤー: 既に起動中 ^(%APP_PORT%^)
 ) else (
     echo [3/3] プレイヤーを起動します ^(HTTPS port %APP_PORT%^)...
-    start "TestOCR M0 Player" /D "%ROOT%\spikes\m0" cmd /k npx tsx src/cli.ts serve --slug %SLUG% --port %APP_PORT%
+    start "TestOCR M0 Player" /D "%ROOT%\backend" cmd /k npx tsx src/cli.ts serve --slug %SLUG% --port %APP_PORT%
     call :wait_http "https://127.0.0.1:%APP_PORT%/health" 60 -k
 )
 

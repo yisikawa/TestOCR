@@ -43,7 +43,7 @@ export function buildServer(options: BuildServerOptions) {
     ? (Fastify({ logger: false, https: options.https }) as unknown as FastifyInstance)
     : Fastify({ logger: false });
   void app.register(swagger, { openapi: { info: { title: "M0 Player", version: "0.0.1" } } });
-  void app.register(fastifyStatic, { root: join(import.meta.dirname, "player"), prefix: "/" });
+  void app.register(fastifyStatic, { root: join(import.meta.dirname, "..", "..", "frontend"), prefix: "/" });
   // Routes are added in after() so the swagger onRoute hook is installed first and the
   // generated OpenAPI document actually contains them (buildServer stays synchronous).
   app.after(() => {

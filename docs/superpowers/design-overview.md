@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-11
 - 状態: **現行システムの唯一の正（single source of truth）**
-- 対象: `spikes/m0`（TypeScript スパイク）の実装と、その設計判断
+- 対象: `backend/`（TypeScript バックエンド）と `frontend/`（プレイヤー）の実装、およびその設計判断
 
 ## 0. この文書の使い方
 
@@ -14,7 +14,7 @@
 
 Google Drive の PDF をローカルに取得し、ローカル OCR でテキスト化し、GPT-SoVITS でページ単位の音声を生成して、スマホのプレイヤーで聴く。ページ半分の画像を再生中に表示する。
 
-現行スコープは `spikes/m0` のスパイク。製品全体（認証・DB・ジョブ・章単位UI等）の構想は旧 v2（Git 履歴）にあり、**現行実装には存在しない**（§11）。
+現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（静的プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。残作業はフロントエンドのみ（§11）。
 
 ## 2. 全体像
 
@@ -44,7 +44,7 @@ Fastify が mkcert 証明書（`M0_TLS_CERT` / `M0_TLS_KEY`）で直接 HTTPS �
 
 ## 3. 設定（現行 `M0Config`）
 
-`spikes/m0/src/config.ts` の全フィールド。すべて環境変数で上書き可能。
+`backend/src/config.ts` の全フィールド。すべて環境変数で上書き可能。
 
 | フィールド | 環境変数 | 既定値 |
 |---|---|---|
@@ -158,7 +158,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | `GET /api/pages/:page/image/:part` | ページ半分 JPEG（`part` 0/1、404 あり、`Cache-Control: private, max-age=3600`） |
 | `GET /audio/:page.mp3` | ページ音声（Range 対応、`Cache-Control: private, max-age=31536000, immutable`） |
 | `GET /api/openapi.json` | OpenAPI ドキュメント |
-| `GET /` | プレイヤー HTML（`src/player/` を静的配信） |
+| `GET /` | プレイヤー HTML（`frontend/` を静的配信） |
 
 `prepare` 応答:
 
@@ -253,7 +253,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | D1 | 製品のコンテンツ単位 | ページ単位（`prepare`/`chapter_<pageNo>`） | ページ単位 / 章単位（旧 v2・Git 履歴） | ページ単位を正式採用し、章は将来の上位概念として再設計 |
 | D2 | glm-ocr の位置づけ | ローカル OCR の主力 | 製品採用 / M0 限定 | 製品採用（ローカル・実績あり） |
 | D3 | OCR 生データの保持 | 派生キャッシュとして扱う | 保持保証 / 破棄可能 | 破棄可能（fingerprint 不一致で削除） |
-| D4 | LAN 公開の認証 | 認証なし（Fastify HTTPS で LAN 公開） | M0 は省略と明記 / 認証を追加 | M0 は「LAN 信頼」と明記し、M1 で認証。README に警告を記載 |
+| D4 | LAN 公開の認証 | 認証なし（Fastify HTTPS で LAN 公開） | 現行維持 / 認証を追加 | 現行どおり「LAN 信頼」と明記。認証は必要になった時点で別途設計 |
 | D5 | TLS / 公開経路 | mkcert + Fastify 直接 HTTPS（LAN 3001） | **決定・実装済み（2026-12-11）: Caddy を廃止** | — |
 | D6 | 旧 Document AI キャッシュの扱い | CINV により初回アクセス時に自動無効化 | 自動無効化 / 手動削除 | 自動無効化（実装済み 2026-12-12） |
 
@@ -261,7 +261,11 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 
 - `settings.json` の残骸（現行コードは読まない）
 - 旧命名の `_silence_<pause>.wav` は新命名（`_silence_<pause>_<rate>_<ch>.wav`）に移行したため未使用のまま残る（微小なディスクリーク）
-- 旧 v2（Git 履歴）の M1 項目（認証、DB/Drizzle、ジョブキュー、SSE、フル API、サービスワーカー、章単位UI）は未実装
+- 2026-12-12: M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要と決定。リポジトリは `backend/` / `frontend/` に整理済みで、バックエンド仕様は決定済み。残作業はフロントエンド:
+  - ハンバーガーメニューの項目（候補）
+  - Google Drive の検索
+  - 検索結果の表示
+  - 対象本の選択
 
 ## 12. 変更時のチェックリスト
 

@@ -79,6 +79,13 @@ describe("server", () => {
     const emptySuffix = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=-" } });
     expect(emptySuffix.statusCode).toBe(416);
     expect((await app.inject({ method: "GET", url: "/audio/abc.mp3" })).statusCode).toBe(404);
+    const index = await app.inject({ method: "GET", url: "/" });
+    expect(index.statusCode).toBe(200);
+    expect(index.headers["content-type"]).toContain("text/html");
+    expect(index.body).toContain("manifest.json");
+    const manifest = await app.inject({ method: "GET", url: "/manifest.json" });
+    expect(manifest.statusCode).toBe(200);
+    expect(manifest.headers["content-type"]).toContain("application/json");
     await app.close();
   });
 });

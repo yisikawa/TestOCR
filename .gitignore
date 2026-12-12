@@ -9,10 +9,10 @@ __pycache__/
 # Node / frontend build
 node_modules/
 frontend/dist/
-backend/app/static/
 
 # Runtime data and secrets
 data/
+backend/tmp/
 .env
 .env.*
 !.env.example

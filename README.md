@@ -1,6 +1,6 @@
 # M0 スパイク（GPT-SoVITS + TypeScript）
 
-日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → ローカル Ollama（glm-ocr）による OCR → 文分割 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す使い捨てスパイクです。本番構成（`backend/` / `frontend/`）は M1 で作り直します。
+日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → ローカル Ollama（glm-ocr）による OCR → 文分割 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す M0 スパイクです。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要となり、バックエンド仕様は決定済みです。リポジトリは `backend/`（バックエンド）と `frontend/`（プレイヤー）に整理済みで、残作業はフロントエンド（ハンバーガーメニュー、Google Drive 検索・結果表示・対象本選択）です。
 
 ## 前提
 
@@ -15,14 +15,14 @@
 ## セットアップ
 
 ```powershell
-cd spikes/m0
+cd backend
 npm install
 Copy-Item .env.example .env
 ollama pull glm-ocr
 # .env を編集する（必要ならパスを環境に合わせる）
 ```
 
-`data/`、`.env`、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `spikes/m0` から実行する前提の相対パス（`../../data/m0`、`../../data/voices/ref_ja.wav`）を指定しています。
+`data/`、`.env`、証明書の秘密鍵はコミットしません。データと参照音声はリポジトリ直下の `data/` に置くため、`.env.example` は `backend` から実行する前提の相対パス（`../data/m0`、`../data/voices/ref_ja.wav`）を指定しています。
 
 ### 参照音声の配置
 
@@ -34,17 +34,17 @@ New-Item -ItemType Directory -Force data/voices | Out-Null
 Copy-Item "D:/LLMProjects/smart_speaker_ts/assets/voices/ref_ja.wav" "data/voices/ref_ja.wav"
 ```
 
-`spikes/m0` から見たパスは `../../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
+`backend` から見たパスは `../data/voices/ref_ja.wav` です。`.env` の `M0_GPT_SOVITS_REFERENCE_TEXT` には、この音声に対応するプロンプト文（既定は「こんにちは。私は音声アシスタントです。今日も元気に会話しましょう。」）を設定してください。参照音声の SHA-256 は `3d7984bdf2e5d821af920a7176a60a4e8ad08e32d876cd7577b32f851938ddd2` です。
 
 ## M0 ワークフロー
 
-以下のコマンドはすべて `spikes/m0` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 2 つのパスを確認してください。
+以下のコマンドはすべて `backend` から実行します。初回は `.env.example` を `.env` にコピーし、環境に合わせて次の 2 つのパスを確認してください。
 
-- `M0_DATA_DIR=../../data/m0` — 中間成果物の保存先
-- `M0_GPT_SOVITS_REFERENCE_WAV=../../data/voices/ref_ja.wav` — 参照音声
+- `M0_DATA_DIR=../data/m0` — 中間成果物の保存先
+- `M0_GPT_SOVITS_REFERENCE_WAV=../data/voices/ref_ja.wav` — 参照音声
 
 ```powershell
-cd spikes/m0
+cd backend
 Copy-Item .env.example .env
 # .env を編集する（上記 2 つのパス）
 
@@ -139,7 +139,7 @@ New-NetFirewallRule -DisplayName "M0 Player HTTPS" -Direction Inbound -Protocol 
 ### 2. プレイヤーの起動（HTTPS）
 
 ```powershell
-cd spikes/m0
+cd backend
 $env:M0_TLS_CERT = "D:/LLMProjects/smart_speaker_ts/certs/server.crt"
 $env:M0_TLS_KEY  = "D:/LLMProjects/smart_speaker_ts/certs/server.key"
 $env:M0_SERVE_HOST = "0.0.0.0"
@@ -155,18 +155,22 @@ PC または iPhone の Safari で `https://192.168.111.11:3001/health` を開�
 ## 構成
 
 ```text
-src/config.ts   # 環境変数の読み込み（M0Config）
-src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
-src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
-src/pdf.ts      # MuPDF.js による PDF 解析（組方向・見開き・TOC）と JPEG 描画
-src/ocr.ts      # ローカル Ollama の glm-ocr によるページ OCR と結果の gzip キャッシュ
-src/text.ts     # OCR テキストの文分割（日本語/英語）と text.json の状態管理
-src/doctor.ts   # rclone / ffmpeg / ffprobe / Ollama（ocr-model）/ GPT-SoVITS の確認
-src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
-tests/          # Vitest
+backend/
+  src/config.ts   # 環境変数の読み込み（M0Config）
+  src/db.ts       # Drizzle ORM + better-sqlite3 のスモークテスト用テーブル
+  src/drive.ts    # rclone による PDF 一覧・ダウンロード・サイズ/MD5 検証
+  src/pdf.ts      # MuPDF.js による PDF 解析（組方向・見開き・TOC）と JPEG 描画
+  src/ocr.ts      # ローカル Ollama の glm-ocr によるページ OCR と結果の gzip キャッシュ
+  src/text.ts     # OCR テキストの文分割（日本語/英語）と text.json の状態管理
+  src/doctor.ts   # rclone / ffmpeg / ffprobe / Ollama（ocr-model）/ GPT-SoVITS の確認
+  src/cli.ts      # CLI エントリポイント（doctor / list / fetch / analyze / ocr / text / tts / serve）
+  tests/          # Vitest
+frontend/
+  index.html      # プレイヤー（Fastify が静的配信）
+  manifest.json   # PWA マニフェスト
 ```
 
-中間成果物は `data/m0/<slug>/` 配下の JSON と音声ファイルに保存します。
+バックエンドは `frontend/` を静的配信します。中間成果物は `data/m0/<slug>/` 配下の JSON と音声ファイルに保存します。
 
 ## Drive ソース
 
