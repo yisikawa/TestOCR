@@ -1,6 +1,6 @@
 # M0 スパイク（GPT-SoVITS + TypeScript）
 
-日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → ローカル Ollama（glm-ocr）による OCR → 文分割 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す M0 スパイクです。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要となり、バックエンド仕様は決定済みです。リポジトリは `backend/`（バックエンド）と `frontend/`（プレイヤー）に整理済みで、残作業はフロントエンド（ハンバーガーメニュー、Google Drive 検索・結果表示・対象本選択）です。
+日本語の実本 1 冊を「rclone 取得 → MuPDF.js 解析 → ローカル Ollama（glm-ocr）による OCR → 文分割 → GPT-SoVITS 音声化 → Fastify プレイヤー → iPhone 再生」まで通す M0 スパイクです。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要となり、バックエンド仕様は決定済みです。リポジトリは `backend/`（バックエンド）と `frontend/`（プレイヤー）に整理済みで、ハンバーガーメニュー・Google Drive 検索・本選択は実装済みです。Screen Wake Lock（画面スリープ防止）のみ未実装のフォローアップです。
 
 ## 前提
 
@@ -91,7 +91,9 @@ ollama list   # glm-ocr があることを確認
 
 `tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
-- `GET /api/book` — 本の `title` と `totalPages`
+- `GET /api/book` — 現在の本 `{slug, title, totalPages, path}`。`path` は `drive.json` の Drive パスで、ない場合は省略されます
+- `GET /api/drive/search?q=<query>` — `M0_GDRIVE_ROOT` 配下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞ります。`{files:[{path,name,size,modifiedAt,slug}]}` を最大50件返し、0件は `[]` です。`slug` は `slugForFile`（ファイル名の基底 + パスの SHA-1 先頭8桁）で計算されます
+- `POST /api/books/select` — `{path}` を受け、rclone で取得・サイズ/MD5 検証・`drive.json` 保存・PDF 解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返します（パス欠落 400、未発見 404、失敗 500）。フロントエンドのタイムアウトは 180 秒です
 - `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences, images }` を返す
   - `images` — ページ半分の画像 URL（`part` 0/1。非見開きは1件）。`part` 0 は読書順で先に読む側（縦書きは右半分、横書きは左半分）、`part` 1 はもう一方の半分です。非見開きページは `part` 0 のみです。
   - `sentences[].part` — その文を読み上げている半分（算出できない場合は省略）
@@ -100,6 +102,19 @@ ollama list   # glm-ocr があることを確認
 > **移行メモ（ページ画像）**: 見開き半分の修正前に描画された `tmp/p*.jpg`（サイドカーの `p*.meta.json` がない、またはフィンガープリントが古い画像）は、`serve` 起動時の GC と `prepare` 時の検証で自動的に削除・再描画されます。手動で `tmp/p*.jpg` を消す必要はありません。
 
 プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。前へ / 次へ は見開きの半ページ単位で移動し、端では前後のページへ進みます（前ページへ戻るときは最後の半ページから）。ページ画像を大きく表示し、読み上げ中の半分に切り替わります。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても OCR・TTS の再生成は行われません（Ollama の `/api/tags` によるダイジェスト確認は毎回行います）。ページの再生が終わると次のページへ自動で進みます。
+
+### メニューと本の選択
+
+プレイヤー右上の ☰ でメニューを開きます。
+
+1. 「本を選ぶ」で Library 画面を開く
+2. 検索欄にファイル名の一部を入力（300ms のデバウンスで自動実行。Enter または「検索」でも実行）
+3. 結果（ファイル名・サイズ・更新日）から本をタップ。現在の本は「再生中」と表示され、選択できません
+4. 確認ダイアログで「この本を選ぶ」を押すと、サーバーが rclone 取得・解析を実行します。完了すると Player に戻り、その本の保存位置から再生します（初めての本はページ1）
+
+メニューでは表示設定（文字サイズ・画像の高さ・テキスト表示）、自動次ページ送り（既定 ON）、本の情報も変更できます。設定は `m0:settings`、本ごとの再生位置は `m0:progress:<slug>`、速度は `m0:speed` に保存されます。旧形式の `m0` は現在の本の slug が判明した時点で自動移行されます。Screen Wake Lock（画面スリープ防止）は未実装のフォローアップです。
+
+検索は `M0_GDRIVE_ROOT` 配下を対象にするため、実際に本があるフォルダを指定してください（例: `Doc/2024books`）。本選択は `POST /api/books/select` でサーバーの現在本を切り替えます。サーバー起動中は再読み込み後も `GET /api/book` がその本を返します（サーバーを再起動すると `serve --slug` で指定した本に戻ります）。
 
 ### キャッシュの無効化と起動時 GC
 
@@ -183,7 +198,7 @@ backend/
   tests/          # Vitest
 frontend/
   index.html      # Vite エントリ
-  src/            # React プレイヤー（App.tsx / player.ts）
+  src/            # React プレイヤー（App.tsx / components/ / hooks/ / lib/ / player.ts）
   public/         # manifest.json（PWA）
   dist/           # ビルド成果物（Fastify が静的配信。.gitignore 済み）
 ```

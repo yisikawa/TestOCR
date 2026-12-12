@@ -14,7 +14,7 @@
 
 Google Drive の PDF をローカルに取得し、ローカル OCR でテキスト化し、GPT-SoVITS でページ単位の音声を生成して、スマホのプレイヤーで聴く。ページ半分の画像を再生中に表示する。
 
-現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。残作業はフロントエンドのみ（§11）。
+現行スコープは `backend/`（Fastify・パイプライン）と `frontend/`（React + Vite プレイヤー）の構成。2026-12-12 の決定で M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要とし、バックエンド仕様は決定済みとして扱う。フロントエンドのメニュー・Drive 検索・本選択は 2026-12-12 に実装済み。残るのはスマホ実機確認と Wake Lock のフォローアップ（§11）。
 
 ## 2. 全体像
 
@@ -153,12 +153,16 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | メソッド/パス | 役割 |
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
-| `GET /api/book` | `{title, totalPages}` |
+| `GET /api/book` | `{slug, title, totalPages, path?}`。`path` は `drive.json` の Drive パス（ない場合は省略） |
+| `GET /api/drive/search?q=` | `M0_GDRIVE_ROOT` 配下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞る。`{files:[{path,name,size,modifiedAt,slug}]}`、最大50件。0件は `[]`、rclone 失敗は 500 |
+| `POST /api/books/select` | `{path}` を受け、rclone で取得・検証・`drive.json` 保存・解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返す。パス欠落 400、未発見 404、失敗 500 |
 | `POST /api/pages/:page/prepare` | ページの画像・音声・文を遅延生成して返す |
 | `GET /api/pages/:page/image/:part` | ページ半分 JPEG（`part` 0/1、404 あり、`Cache-Control: private, max-age=3600`） |
 | `GET /audio/:page.mp3` | ページ音声（Range 対応、`Cache-Control: private, max-age=31536000, immutable`） |
 | `GET /api/openapi.json` | OpenAPI ドキュメント |
 | `GET /` | プレイヤー HTML（`frontend/` を静的配信） |
+
+`/api/book` の `slug` は `serve --slug` または `POST /api/books/select` の slug。検索結果の `slug` は `slugForFile`（ファイル名の基底 + パスの SHA-1 先頭8桁）で計算する。Library は `path` 一致（なければ slug 一致）で現在の本を「再生中」として無効化する。
 
 `prepare` 応答:
 
@@ -178,14 +182,19 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 
 ## 6. プレイヤー（React + Vite）
 
-- 実装: React 19 + Vite + TypeScript + Tailwind CSS。`frontend/src/App.tsx`（UI・音声制御）と `frontend/src/player.ts`（半ページ・文表示の純ロジック）。`npm run build` で `frontend/dist` を生成し、Fastify が静的配信する（`server.ts` の `frontendRoot`、既定 `frontend/dist`）。開発時は `npm run dev` の Vite から `/api`・`/audio`・`/health` を 3001 にプロキシ
-- レイアウト: タイトル → 進捗 → ページ画像（`max-height: 70vh`、大きく表示）→ 現在文（小さく最大3行）→ 操作列
+- 実装: React 19 + Vite + TypeScript + Tailwind CSS。`frontend/src/App.tsx`（シェル。本・画面・メニュー・設定）、`components/PlayerScreen.tsx`（表示）、`components/MenuDrawer.tsx`、`components/LibraryScreen.tsx`、`hooks/usePlayer.ts`（prepare・音声・半ページ移動・保存）、`hooks/useSettings.ts`、`lib/api.ts`・`lib/storage.ts`・`lib/format.ts`、`player.ts`（半ページ・文表示の純ロジック）。`npm run build` で `frontend/dist` を生成し、Fastify が静的配信する（`server.ts` の `frontendRoot`、既定 `frontend/dist`）。開発時は `npm run dev` の Vite から `/api`・`/audio`・`/health` を 3001 にプロキシ
+- メニュー・Drive 検索・本選択は実装済み（2026-12-12）。設計: `specs/2026-12-12-frontend-menu-and-library-design.md`
+- 画面: ルーターは使わず `view: "player" | "library"` で切り替える。Player と Library は両方マウントしたまま `hidden` で表示を切り替え、音声要素と検索状態を維持する
+- メニュー: ハンバーガーボタン（☰）でボトムシートを開く。項目は「本を選ぶ」、表示設定（文字サイズ 小/中/大、画像の高さ 50/60/70vh、テキスト表示 ON/OFF）、自動次ページ送り ON/OFF、「この本の情報」（タイトル・ページ・slug）、閉じる。背景タップと Esc で閉じ、フォーカストラップ・`role="dialog"`・`aria-modal="true"` を持つ
+- 本選択: メニューの「本を選ぶ」で Library を開く。検索語を入力すると 300ms デバウンスで `GET /api/drive/search?q=` を呼び、結果（ファイル名・サイズ・更新日）を表示する。現在の本は「再生中」表示で選択不可。別の本を選ぶと確認ダイアログが出て、`POST /api/books/select` の実行中は「準備中…」、成功で Player に戻りその本の保存位置から再生する。検索結果は最大50件で、50件時は絞り込みを促す
+- レイアウト: タイトル（小さめ、右に ☰）→ 進捗 → ページ画像（既定 `max-height: 70vh`、設定で 50/60/70）→ 現在文（設定で文字サイズ・表示 ON/OFF）→ 操作列
 - 操作: チャプタースキップアイコン（前へ・次へ）/ 再生・一時停止アイコン / 速度（0.75・1.0・1.25・1.5）/ ページ番号（3桁入力）
 - 前へ / 次へ は半ページ（`sentences[].part`）単位: 同一ページ内で次の半ページへシークし、端では前後ページへ移動（前ページへ戻るときは最後の半ページから再生）。`part` が付かないページではページ単位。進捗表示に `（1/2）` を併記
 - ±15秒の画面ボタンはない。MediaSession の `seekbackward` / `seekforward`（15秒）は残存
 - 画像: `prepare` 応答の `images` を全件先読みし、現在文の `part` が変わったときだけ差し替え。読み込み失敗時は画像を隠して音声・テキストを継続
-- 再生位置: `localStorage` キー `m0` に `{page, position}` を保存。10秒ごと・一時停止時・`pagehide` 時。速度は `m0:speed` に保存
-- ページ終了で次ページへ自動送り。準備失敗時はエラーと「再試行」を表示
+- 再生位置: 本ごとに `localStorage` キー `m0:progress:<slug>` へ `{page, position}` を保存。10秒ごと・一時停止時・`pagehide` 時。旧キー `m0` は slug 判明時に `m0:progress:<slug>` へ自動移行して削除。表示・再生設定は `m0:settings`、速度は `m0:speed` に保存
+- ページ終了で次ページへ自動送り（設定で ON/OFF、既定 ON）。準備失敗時はエラーと「再試行」を表示
+- Wake Lock（画面スリープ防止）は未実装。フォローアップとする
 - PWA: `frontend/public/manifest.json`（`display: standalone`）と `apple-mobile-web-app-*` meta。サービスワーカー・オフライン再生は未実装
 - 注: 旧 v2（Git 履歴）のプレイヤー要件（0.5〜3.0倍、±15秒ボタン等）とは異なる
 
@@ -241,6 +250,7 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 |---|---|---|
 | **本文書（design-overview）** | 現行システムの唯一の正 | 現行 |
 | `specs/2026-12-11-cache-invalidation-design.md` | キャッシュ自動無効化の設計 | **実装済み（2026-12-12）**。§7.2 と実装が対応 |
+| `specs/2026-12-12-frontend-menu-and-library-design.md` | メニュー・Drive 検索・本選択の設計 | **実装済み（2026-12-12）**。Wake Lock はフォローアップ |
 | `audits/2026-12-11-*.md` | 2026-12-11 の整合性監査 | 監査記録 |
 
 2026-12-11 の整理で、旧設計書（v1・v2・M0R・ローカルOCR・ページ画像表示）と完了済み計画は削除した。内容は Git 履歴と本文書に集約している。
@@ -262,11 +272,12 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 
 - `settings.json` の残骸（現行コードは読まない）
 - 旧命名の `_silence_<pause>.wav` は新命名（`_silence_<pause>_<rate>_<ch>.wav`）に移行したため未使用のまま残る（微小なディスクリーク）
-- 2026-12-12: M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要と決定。リポジトリは `backend/` / `frontend/` に整理済みで、バックエンド仕様は決定済み。残作業はフロントエンド:
-  - ハンバーガーメニューの項目（候補）
-  - Google Drive の検索
-  - 検索結果の表示
-  - 対象本の選択
+- 2026-12-12: M1（認証・DB・ジョブキュー・React UI 等を備えた本番アプリへの作り直し）は不要と決定。リポジトリは `backend/` / `frontend/` に整理済みで、バックエンド仕様は決定済み。フロントエンドの残作業だった次項目は実装済み（設計: `specs/2026-12-12-frontend-menu-and-library-design.md`）:
+  - ハンバーガーメニューの項目
+  - Google Drive の検索・結果表示
+  - 対象本の選択（本ごとの再生位置を含む）
+- **未実装のフォローアップ**: Screen Wake Lock（画面スリープ防止）。計画上の未実装項目はこれのみ
+- **スマホ実機確認（iPhone Safari / ホーム画面）はユーザー確認待ち**。自動テストとビルドは 2026-12-12 に成功している
 
 ## 12. 変更時のチェックリスト
 
@@ -280,3 +291,4 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 6. **用語の追加・変更を §8 に反映したか**
 7. **未決事項に関わる変更なら §10 を更新したか**
 8. **既存キャッシュ・既存データの移行を §11 と設計書に書いたか**
+9. **フロントエンドを変更したときは `cd frontend && npm run build` を実行し、`frontend/dist` の配信を確認したか**
