@@ -22,7 +22,7 @@ Library 画面で Drive 全体から本を探せるよう、検索フォルダ�
 
 ```text
 [戻る] 本を選ぶ
-検索フォルダ: Drive / Doc / 2024books        [上へ]
+[上へ] 検索フォルダ: Drive / Doc / 2024books
 サブフォルダ一覧（タップで下へ）
 このフォルダ以下を検索します
 [検索窓] [検索]
@@ -41,7 +41,7 @@ Library 画面で Drive 全体から本を探せるよう、検索フォルダ�
 ### 3.2 プレイヤーヘッダー
 
 ```text
-[☰ メニュー]  タイトル…        Page 9 / 91 (1/2)
+[☰ メニュー]  タイトル…        Page 9 / 91（1/2）
 ```
 
 - メニューボタンをヘッダー先頭（左上）に置く。
@@ -65,7 +65,7 @@ Library 画面で Drive 全体から本を探せるよう、検索フォルダ�
 
 - `path` 未指定または空文字は Drive ルート。`path: ""`、`parent: null`、`folders` はルート直下。
 - `parent` は親パス。ルートの親は `null`。
-- パスは `/` 区切り、前後スラッシュ除去、連続スラッシュの縮約、`.` セグメント除去。`..` を含む場合は 400。
+- パスは `/` 区切り、前後スラッシュ除去、連続スラッシュの縮約、`.` セグメント除去。`..` セグメントを含む場合は 400。
 - 非文字列の `path`（`?path=a&path=b` など）は Drive ルートとして扱う。
 - 実装は `rclone lsjson <remote>:<path> --dirs-only --max-depth 1`。名前順（`localeCompare("ja")`）にソート。
 - サーバー内部エラーは 500 `{error: <message>}`。
@@ -74,26 +74,26 @@ Library 画面で Drive 全体から本を探せるよう、検索フォルダ�
 
 - `folder` を追加。指定フォルダ以下を再帰検索し、従来の `{files: [...]}` を返す。
 - `folder` 未指定は設定ルート（`M0_GDRIVE_ROOT`）。`folder` 空文字は Drive 全体。
-- `folder` に `..` を含む場合は 400。非文字列の `folder` は未指定として扱う。
+- `folder` に `..` セグメントを含む場合は 400。非文字列の `folder` は未指定として扱う。
 - 検索結果の `path` は Drive ルートからのフルパス（従来どおり）。
 
 ### 4.3 POST /api/books/select
 
 - 入力 `path` の親フォルダのみを rclone で一覧し、`path` と完全一致する PDF を検証する。
-- Drive 全体の再走査は行わない。
+- ネストしたパスは親フォルダのみの一覧で済むが、Drive ルート直下の PDF（親が `""`）は Drive 全体の一覧を必要とする。
 - 見つからない場合は従来どおり 404。
 
 ## 5. 実装上の制約
 
 - 既存の localStorage キー（`m0:speed`、`m0:progress:<slug>`、`m0:settings`、旧 `m0`）は変更しない。フォルダ選択は永続化しない。
 - 検索フォルダの指定は検索リクエストに含める（`folder` パラメータ）。
-- rclone の引数に `..` や制御文字を渡さない。
+- `..` セグメントを含むパスは 400 で拒否する。制御文字は明示的には除去していないが、rclone へは `execFile` の引数配列として渡すためシェルを経由しない。
 - 追加ライブラリは導入しない。
 
 ## 6. テスト
 
-- drive.ts: `listSubfolders` の引数・パス組み立て・ソート、`listPdfs` のルート上書き、`normalizeDrivePath` の正規化と `..` 拒否。
-- server: `/api/drive/folders` の正常系・非文字列 path・不正パス 400・500、検索の `folder` 引き渡し、非文字列 folder。
+- drive.ts: `listSubfolders` の引数・パス組み立て・ソート、`listPdfs` のルート上書き、`normalizeDrivePath` の正規化と `..` セグメントの拒否。
+- server: `/api/drive/folders` のルート・ネストの正常系と不正パス 400、検索の `folder` 引き渡し、`folder` の繰り返し（配列）を未指定として扱うこと。`/api/drive/folders` の非文字列 `path` と 500 のテストは未カバー。
 - Library: 初期ルート取得、フォルダ移動で検索語と結果をクリア、上へ、取得失敗と再試行、検索リクエストに folder が付くこと。
 - PlayerScreen: メニューがタイトルより前、ページ表示がタイトルより後（右側）にあること。
 
@@ -103,7 +103,7 @@ README の API 表・使い方、design-overview、本設計書を更新する�
 
 ## 8. 実装メモ（2026-12-12）
 
-- バックエンド（`a3a68d0`）: `GET /api/drive/folders?path=`、`GET /api/drive/search?q=&folder=`、`POST /api/books/select` の親フォルダのみの検証を実装した。`normalizeDrivePath` は `\` を `/` に変換し、空セグメントと `.` を除去、`..` を拒否する。フォルダ一覧は `rclone lsjson --dirs-only --max-depth 1` を使い、`localeCompare("ja")` で名前順にソートする
+- バックエンド（`a3a68d0`）: `GET /api/drive/folders?path=`、`GET /api/drive/search?q=&folder=`、`POST /api/books/select` の親フォルダのみの検証を実装した。`normalizeDrivePath` は `\` を `/` に変換し、空セグメントと `.` を除去、`..` セグメントを拒否する。フォルダ一覧は `rclone lsjson --dirs-only --max-depth 1` を使い、`localeCompare("ja")` で名前順にソートする
 - フロントエンド（`aca7c54`、ヘッダーは `01104e0`）: Library に検索フォルダの階層ナビゲーションを追加した。初期表示は Drive ルート（`path:""`）で、フォルダのタップで下へ、「上へ」で親へ移動し、移動時に検索語・結果・エラーをクリアする。検索リクエストには常に現在の `folder` を付ける。Player のヘッダーは左に ☰、中央にタイトル、右にページ表示の順に変更した
 - テスト（2026-12-12）: frontend 63件（8ファイル、`npm test`）と backend 86件（11ファイル、`npm test`）が成功。`npm run build`（frontend）と `npx tsc --noEmit`（backend）も成功
 - 未確認: スマートフォン実機（iPhone Safari / ホーム画面）でのフォルダ移動・本選択・ヘッダー表示はユーザー確認待ち

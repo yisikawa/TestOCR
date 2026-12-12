@@ -92,8 +92,8 @@ ollama list   # glm-ocr があることを確認
 `tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
 - `GET /api/book` — 現在の本 `{slug, title, totalPages, path}`。`path` は `drive.json` の Drive パスで、ない場合は省略されます
-- `GET /api/drive/folders?path=<folder>` — 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name, path}]}` で返します。`path` 未指定または空文字は Drive ルートで、応答は `path: ""` / `parent: null` / ルート直下の `folders` です。`parent` が `null` なのはルートのみで、Drive 直下のフォルダの親は `""` です。パスは `/` 区切りに正規化（前後スラッシュ・連続スラッシュ・`.` の除去）し、`..` を含む場合は 400、rclone 失敗は 500 です
-- `GET /api/drive/search?q=<query>&folder=<folder>` — 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞ります。`folder` は省略すると `M0_GDRIVE_ROOT` 配下、空文字（`folder=`）は Drive 全体、`..` を含む場合は 400 です。`{files:[{path,name,size,modifiedAt,slug}]}` を最大50件返し、0件は `{"files":[]}` です。`slug` は `slugForFile`（ファイル名の基底 + パスの SHA-1 先頭8桁）で計算されます
+- `GET /api/drive/folders?path=<folder>` — 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name, path}]}` で返します。`path` 未指定または空文字は Drive ルートで、応答は `path: ""` / `parent: null` / ルート直下の `folders` です。`parent` が `null` なのはルートのみで、Drive 直下のフォルダの親は `""` です。パスは `/` 区切りに正規化（前後スラッシュ・連続スラッシュ・`.` の除去）し、`..` セグメントを含む場合は 400、rclone 失敗は 500 です
+- `GET /api/drive/search?q=<query>&folder=<folder>` — 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞ります。`folder` は省略すると `M0_GDRIVE_ROOT` 配下、空文字（`folder=`）は Drive 全体、`..` セグメントを含む場合は 400 です。`{files:[{path,name,size,modifiedAt,slug}]}` を最大50件返し、0件は `{"files":[]}` です。`slug` は `slugForFile`（ファイル名の基底 + パスの SHA-1 先頭8桁）で計算されます
 - `POST /api/books/select` — `{path}` を受け、rclone で取得・サイズ/MD5 検証・`drive.json` 保存・PDF 解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返します（パス欠落 400、未発見 404、失敗 500）。検証対象は指定パスの親フォルダのみで、`M0_GDRIVE_ROOT` 外の Drive パスも選択できます。フロントエンドのタイムアウトは 180 秒です
 - `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences, images }` を返す
   - `images` — ページ半分の画像 URL（`part` 0/1。非見開きは1件）。`part` 0 は読書順で先に読む側（縦書きは右半分、横書きは左半分）、`part` 1 はもう一方の半分です。非見開きページは `part` 0 のみです。

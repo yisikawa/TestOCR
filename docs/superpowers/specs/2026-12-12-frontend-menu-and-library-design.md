@@ -40,8 +40,7 @@
 
 ```text
 Player（現行）
-  タイトル（小さめ）            ☰
-  Page 9 / 91（1/2）
+  [☰] タイトル（小さめ） …      Page 9 / 91（1/2）
   [ページ画像]
   [現在文]
   [⏮] [▶] [⏭] [1.0x] [9]
@@ -58,6 +57,8 @@ Menu（ボトムシート）
   本を選ぶ → Library
 
 Library
+  [上へ] 検索フォルダ: Drive / Doc / 2024books
+  ・サブフォルダ一覧（タップで下へ）
   [検索語入力] [検索]
   ・読み込み中
   ・結果一覧（タイトル / サイズ / 更新日、現在の本に印）
@@ -111,13 +112,27 @@ frontend/src/
 
 バックエンド仕様は決定済み。以下は実装済みの契約で、タイムアウトは `frontend/src/lib/api.ts` のとおり。
 
+### フォルダ一覧
+
+```http
+GET /api/drive/folders?path=<path>
+200 { "path": "Doc/2024books", "parent": "Doc", "folders": [ { "name": "2024", "path": "Doc/2024books/2024" } ] }
+```
+
+- `path` 未指定または空文字は Drive ルート（`path: ""`、`parent: null`、`folders` はルート直下）
+- `parent` は親パス。Drive ルートの親は `null`、Drive 直下のフォルダの親は `""`
+- `path` に `..` セグメントを含む場合は 400。rclone 失敗時は 500 `{ "error": "..." }`
+- UI でのフォルダ移動・「上へ」の詳細は §8 の追記および `2026-12-12-library-folder-hierarchy-design.md` を参照
+
 ### 検索
 
 ```http
-GET /api/drive/search?q=<query>
+GET /api/drive/search?q=<query>&folder=<path>
 200 { "files": [ { "path": "Books/本.pdf", "name": "本.pdf", "size": 12345678, "modifiedAt": "2026-12-10T12:34:56Z", "slug": "book-slug" } ] }
 ```
 
+- `folder` は検索対象のフォルダ。省略時は `M0_GDRIVE_ROOT` 配下、空文字（`folder=`）は Drive 全体
+- `folder` に `..` セグメントを含む場合は 400
 - `q` は Drive パス（ファイル名を含む）の部分一致。NFKC 正規化・小文字化し、ひらがなはカタカナに統一して比較する
 - `modifiedAt` は ISO 8601、`size` はバイト
 - `slug` はサーバーの `slugForFile` で計算し、フロントエンドの「再生中」判定に使う
@@ -236,9 +251,9 @@ GET /api/book
 
 | ID | 論点 | 決定（実装済み） | 選択肢 | 備考 |
 |---|---|---|---|---|
-| F1 | 検索・選択 API の正確な形 | 本設計 §6 のとおり実装 | 本設計 / 決定済みバックエンド仕様 | `GET /api/book` に `slug`/`path?`、`GET /api/drive/search?q=`、`POST /api/books/select` |
+| F1 | 検索・選択 API の正確な形 | 本設計 §6 のとおり実装 | 本設計 / 決定済みバックエンド仕様 | `GET /api/book` に `slug`/`path?`、`GET /api/drive/search?q=&folder=`、`GET /api/drive/folders?path=`、`POST /api/books/select` |
 | F2 | 本選択が同期かジョブか | 同期（クライアントタイムアウト 180秒） | 同期 / 202 + SSE | ジョブ化しない。準備中表示のみ |
-| F3 | 検索対象 | Drive パス（ファイル名を含む）の部分一致。NFKC・小文字・ひらがな→カタカナ | ファイル名 / パス / 全文 | `M0_GDRIVE_ROOT` 配下を rclone で列挙してサーバーで絞る |
+| F3 | 検索対象 | Library は選択中の検索フォルダ（初期は Drive ルート）以下を検索する。Drive パス（ファイル名を含む）の部分一致で、NFKC・小文字・ひらがな→カタカナ | ファイル名 / パス / 全文 | `GET /api/drive/search?q=&folder=` の `folder` で指定。省略時は `M0_GDRIVE_ROOT` 配下、空文字は Drive 全体。詳細は §8 の追記 |
 | F4 | 本切り替え時の再生 | 現在の本は一覧で「再生中」＋ disabled。別の本は確認ダイアログ後に切り替え | 確認 / 即時切替 | 停止して切り替える専用ダイアログは出さない。Player は本の変更で音声を停止し、保存位置から再開する |
 | F5 | Wake Lock | **未実装（フォローアップ）** | ON / OFF | 実装時に既定 ON・設定で OFF を検討 |
 | F6 | 旧 `m0` の移行 | 自動移行（実装済み） | 自動移行 / 破棄 | `GET /api/book` の `slug` 判明時に `m0:progress:<slug>` へ移して削除 |
