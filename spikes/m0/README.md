@@ -74,7 +74,7 @@ npx tsx src/cli.ts serve --slug m0-book --port 8001
 - `M0_OCR_TIMEOUT_MS` — 1 リクエストあたりのタイムアウト（既定 `300000`）
 - `M0_WRITING_DIRECTION` — `auto` | `vertical` | `horizontal`（既定 `auto`）。見開きの分割順を決める組方向です。
 
-> **移行メモ**: 旧バージョンから更新した場合は、`pages.json` に `writingDirection` を追加するため `analyze` を再実行してください。`M0_OCR_MODEL` や `M0_WRITING_DIRECTION` を変更した場合は、OCR キャッシュのキーがエンジン名（`glm-ocr`）のみのため、`ocr --force` で再 OCR してください。
+> **移行メモ**: 旧バージョンの `pages.json`（`analysisFingerprint` なし）や、旧形式の OCR キャッシュ（フィンガープリントなし）は、次回の `serve` / `ocr` / `text` / `tts` 実行時に自動で再解析・再 OCR されます。手動で `analyze` や `ocr --force` を実行する必要はありません。`M0_OCR_MODEL` や `M0_WRITING_DIRECTION` を変更した場合も、フィンガープリントの不一致により OCR キャッシュは自動で再生成されます。
 
 ```powershell
 ollama pull glm-ocr
@@ -93,9 +93,20 @@ ollama list   # glm-ocr があることを確認
   - `sentences[].part` — その文を読み上げている半分（算出できない場合は省略）
 - `GET /api/pages/<pageNo>/image/<part>` — ページ半分の JPEG（part は 0 または 1）
 
-> **移行メモ（ページ画像）**: 見開き半分の修正前に描画された `tmp/p*.jpg` が残っている場合、右半分が 2 回表示されることがあります。`data/m0/<slug>/tmp/p*.jpg` を削除してから `serve` でそのページを開き、`prepare` に再描画させてください。
+> **移行メモ（ページ画像）**: 見開き半分の修正前に描画された `tmp/p*.jpg`（サイドカーの `p*.meta.json` がない、またはフィンガープリントが古い画像）は、`serve` 起動時の GC と `prepare` 時の検証で自動的に削除・再描画されます。手動で `tmp/p*.jpg` を消す必要はありません。
 
 プレイヤーは本のタイトルを見出しに表示し、`Page N / totalPages` の進捗でページを前後に移動できます。ページ画像を大きく表示し、読み上げ中の半分に切り替わります。ページを開くと `準備中…` の後にそのページの OCR・音声化が行われて再生されます。テキストは `text.json`、音声とタイミングは `audio/` と `timings/` にキャッシュされるため、同じページを再度開いても Ollama と GPT-SoVITS は実行されません。ページの再生が終わると次のページへ自動で進みます。
+
+### キャッシュの無効化と起動時 GC
+
+`pages.json` / `tmp/` / `ocr/` / `text.json` / `audio/` / `timings/` / `tts_cache/` は、入力から計算したフィンガープリントで検証されます。
+
+- 入力（PDF・組方向・スプレッド閾値・OCR DPI・JPEG 品質・OCR モデルのダイジェスト・文分割・音声設定・参照音声など）を変えると、OCR・画像・テキスト・音声が自動で削除・再生成されます。手動でのキャッシュ削除は不要です。
+- `--force` はフィンガープリントを無視した強制再生成です（`ocr --force`）。
+- フィンガープリントに含まれないロジックを変更した場合は、バージョン定数（解析・描画・OCR プロンプト・文分割・TTS）を上げてください。該当するキャッシュが再生成されます。
+- 画像・音声の URL には `?v=<fingerprint>` が付きます。再生成で URL が変わるため、ブラウザキャッシュから古いファイルが再生されることはありません。
+- Ollama が停止している場合、OCR モデルのダイジェストは `"unavailable"` になり、既存の OCR キャッシュを使って再生を継続します（再 OCR は行いません）。
+- `serve` は起動時に GC を実行し、無効になったページ画像・OCR・`tts_cache` のエントリと、総ページ数を超える `audio/chapter_<n>.mp3` / `timings/chapter_<n>.json` を削除します。`tmp/model-compare/`、`audio/chapter_0.mp3`、`audio/_silence_*.wav` などページ以外のファイルは削除しません。
 
 ## コマンド
 

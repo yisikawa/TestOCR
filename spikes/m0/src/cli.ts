@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -11,7 +11,7 @@ import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, 
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
-import { buildVoiceProfile, GptSovitsEngine, synthesizeChapter, type PageTimings, type VoiceProfile } from "./tts.js";
+import { buildVoiceProfile, GptSovitsEngine, sentenceCacheKey, synthesizeChapter, type PageTimings, type VoiceProfile } from "./tts.js";
 import { buildServer, type PlayerImage, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
@@ -174,6 +174,104 @@ export async function ensureTextPage(
   await unlink(join(dir, "audio", `chapter_${pageNo}.mp3`)).catch(() => undefined);
   await unlink(join(dir, "timings", `chapter_${pageNo}.json`)).catch(() => undefined);
   return next;
+}
+
+export async function gcCaches(config: M0Config, dir: string, info: PdfInfo, state: TextState): Promise<void> {
+  const remove = (path: string) => unlink(path).catch(() => undefined);
+  try {
+    const tmpDir = join(dir, "tmp");
+    if (existsSync(tmpDir)) {
+      const entries = await readdir(tmpDir);
+      const pages = new Set<number>();
+      for (const entry of entries) {
+        const match = /^p(\d{4})(?:_(right|left))?\.jpg$/.exec(entry) ?? /^p(\d{4})\.meta\.json$/.exec(entry);
+        if (match) pages.add(Number(match[1]));
+      }
+      for (const pageNo of pages) {
+        const page = info.pages.find((item) => item.pageNo === pageNo);
+        const expected = page ? imagePathsForPage(dir, info, pageNo)!.map((path) => basename(path)) : [];
+        let valid = Boolean(page) && expected.length > 0;
+        if (valid) {
+          const meta = readImageMeta(imageMetaPath(dir, pageNo));
+          const fp = renderFpFor(config, info, pageNo);
+          valid = meta?.fingerprint === fp
+            && Array.isArray(meta.files)
+            && meta.files.length === expected.length
+            && expected.every((name) => meta!.files.some((file) => file.name === name));
+        }
+        if (!valid) {
+          for (const entry of entries) {
+            const imageMatch = /^p(\d{4})(?:_(right|left))?\.jpg$/.exec(entry);
+            if (imageMatch && Number(imageMatch[1]) === pageNo) await remove(join(tmpDir, entry));
+          }
+          await remove(imageMetaPath(dir, pageNo));
+          continue;
+        }
+        for (const entry of entries) {
+          const imageMatch = /^p(\d{4})(?:_(right|left))?\.jpg$/.exec(entry);
+          if (imageMatch && Number(imageMatch[1]) === pageNo && !expected.includes(entry)) await remove(join(tmpDir, entry));
+        }
+      }
+    }
+
+    const ocrDir = join(dir, "ocr");
+    if (existsSync(ocrDir)) {
+      const digest = await fetchOllamaModelDigest(config);
+      if (digest !== "unavailable") {
+        for (const entry of await readdir(ocrDir)) {
+          const match = /^p(\d{4})_(\d)\.json\.gz$/.exec(entry);
+          if (!match) continue;
+          const pageNo = Number(match[1]);
+          const part = Number(match[2]);
+          const page = info.pages.find((item) => item.pageNo === pageNo);
+          const partCount = page ? (page.isSpread ? 2 : 1) : 0;
+          let valid = Boolean(page) && part < partCount;
+          if (valid) {
+            try {
+              valid = loadOcrResult(join(ocrDir, entry)).fingerprint === ocrFpFor(config, info, pageNo, digest);
+            } catch {
+              valid = false;
+            }
+          }
+          if (!valid) await remove(join(ocrDir, entry));
+        }
+      }
+    }
+
+    const cacheDir = join(dir, "tts_cache");
+    if (existsSync(cacheDir)) {
+      try {
+        const profile = buildVoiceProfile(config);
+        const keys = new Set<string>();
+        for (const page of state.pages) {
+          for (const sentence of page.sentences) keys.add(sentenceCacheKey(profile.hash, sentence.ttsText, config));
+        }
+        for (const entry of await readdir(cacheDir)) {
+          const match = /^([0-9a-f]{64})\.(mp3|asm\.wav)$/.exec(entry);
+          if (match && !keys.has(match[1]!)) await remove(join(cacheDir, entry));
+        }
+      } catch (error) {
+        console.warn(`tts_cache gc skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    const audioDir = join(dir, "audio");
+    if (existsSync(audioDir)) {
+      for (const entry of await readdir(audioDir)) {
+        const match = /^chapter_(\d+)\.mp3$/.exec(entry);
+        if (match && Number(match[1]) > info.pageCount) await remove(join(audioDir, entry));
+      }
+    }
+    const timingsDir = join(dir, "timings");
+    if (existsSync(timingsDir)) {
+      for (const entry of await readdir(timingsDir)) {
+        const match = /^chapter_(\d+)\.json$/.exec(entry);
+        if (match && Number(match[1]) > info.pageCount) await remove(join(timingsDir, entry));
+      }
+    }
+  } catch (error) {
+    console.warn(`cache gc failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export function imagePathsForPage(dir: string, info: PdfInfo, pageNo: number): string[] | null {
@@ -504,6 +602,7 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     preparePage,
     https,
   });
+  await gcCaches(config, dir, info, state);
   await app.listen({ host, port });
   console.log(`listening on ${https ? "https" : "http"}://${host}:${port} title=${state.title} totalPages=${state.totalPages}`);
 }

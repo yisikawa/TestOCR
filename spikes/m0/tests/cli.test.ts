@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
-import { assignSentenceParts, audioUrlFor, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
+import { assignSentenceParts, audioUrlFor, buildTextPageFromOcr, ensurePageImages, ensurePageOcr, ensurePagesInfo, ensureTextPage, gcCaches, imagePathsForPage, ocrPages, parsePages, prepareImages, sentenceCountsByPart } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { FakeOcrEngine, loadOcrResult, saveOcrResult } from "../src/ocr.js";
 import { analyzePdf, type PdfInfo } from "../src/pdf.js";
@@ -392,6 +392,33 @@ describe("image sidecars and OCR fingerprints", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     await ensurePageOcr(config, dir, info, 1, false, engine, "unavailable");
     expect(statSync(join(dir, "ocr", "p0001_0.json.gz")).mtimeMs).toBe(before);
+  });
+});
+
+describe("gcCaches", () => {
+  it("removes stale page artifacts but protects non-page files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-cli-gc-"));
+    const path = join(dir, "source.pdf");
+    await makeImagePdf(path);
+    const config = loadConfig({ M0_OCR_DPI: "72" });
+    const info = await analyzePdf(path, config);
+    info.sourceSha256 = "a".repeat(64);
+    mkdirSync(join(dir, "tmp", "model-compare"), { recursive: true });
+    writeFileSync(join(dir, "tmp", "model-compare", "compare.jpg"), "keep");
+    writeFileSync(join(dir, "tmp", "p0001.jpg"), "stale");
+    writeFileSync(join(dir, "tmp", "p9999.jpg"), "orphan");
+    mkdirSync(join(dir, "audio"), { recursive: true });
+    writeFileSync(join(dir, "audio", "chapter_0.mp3"), "keep");
+    writeFileSync(join(dir, "audio", "chapter_99.mp3"), "orphan");
+    writeFileSync(join(dir, "audio", "_silence_120.wav"), "keep");
+    const state = { title: info.title, totalPages: info.pageCount, pages: [] };
+    await gcCaches(config, dir, info, state);
+    expect(existsSync(join(dir, "tmp", "p0001.jpg"))).toBe(false);
+    expect(existsSync(join(dir, "tmp", "p9999.jpg"))).toBe(false);
+    expect(existsSync(join(dir, "tmp", "model-compare", "compare.jpg"))).toBe(true);
+    expect(existsSync(join(dir, "audio", "chapter_0.mp3"))).toBe(true);
+    expect(existsSync(join(dir, "audio", "chapter_99.mp3"))).toBe(false);
+    expect(existsSync(join(dir, "audio", "_silence_120.wav"))).toBe(true);
   });
 });
 
