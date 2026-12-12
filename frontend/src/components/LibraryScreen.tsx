@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { searchDrive, selectBook, type DriveFile } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
@@ -58,6 +57,7 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
   const [pendingFile, setPendingFile] = useState<DriveFile | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selectError, setSelectError] = useState<string | null>(null);
+  const dialogOpen = pendingFile !== null;
 
   const searchIdRef = useRef(0);
   const debounceRef = useRef<number | null>(null);
@@ -139,10 +139,55 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
     if (trigger?.isConnected) trigger.focus();
   }, []);
 
+  // Handle Escape and Tab at the window level while the dialog is open. Focus
+  // can fall to <body> when the primary button becomes disabled (selection can
+  // take a while) or when non-focusable dialog text is clicked, and a listener
+  // on the dialog itself would never see those events.
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!selectingRef.current) closeDialog();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = getFocusable(dialog);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      const inside =
+        active instanceof HTMLElement && active !== dialog && dialog.contains(active);
+      if (event.shiftKey) {
+        if (!inside || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [dialogOpen, closeDialog]);
+
   const openDialog = (file: DriveFile, trigger: HTMLElement) => {
     triggerRef.current = trigger;
     setSelectError(null);
     setPendingFile(file);
+  };
+
+  const handleBack = () => {
+    if (dialogOpen || selectingRef.current) return;
+    onBack();
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -169,45 +214,15 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
     }
   };
 
-  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (!selectingRef.current) closeDialog();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = getFocusable(dialog);
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    const inside =
-      active instanceof HTMLElement && dialog.contains(active) && active !== dialog;
-    if (event.shiftKey) {
-      if (!inside || active === first) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (!inside || active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
   return (
     <section className="min-h-dvh bg-slate-950 text-slate-50">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <header className="flex items-center gap-3">
           <button
             type="button"
-            onClick={onBack}
-            className="min-h-11 min-w-16 rounded-lg bg-slate-800 px-4 font-medium text-slate-100 transition active:bg-slate-700"
+            onClick={handleBack}
+            disabled={dialogOpen || selecting}
+            className="min-h-11 min-w-16 rounded-lg bg-slate-800 px-4 font-medium text-slate-100 transition active:bg-slate-700 disabled:opacity-50"
           >
             戻る
           </button>
@@ -307,7 +322,6 @@ export function LibraryScreen({ onSelect, onBack, currentSlug }: LibraryScreenPr
               aria-label="本を選ぶ確認"
               tabIndex={-1}
               onClick={(event) => event.stopPropagation()}
-              onKeyDown={handleDialogKeyDown}
               className="w-full max-w-md rounded-2xl bg-slate-900 p-4 shadow-2xl"
             >
               <h2 className="text-base font-medium">この本を選びますか？</h2>

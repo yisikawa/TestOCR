@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryScreen } from "../src/components/LibraryScreen";
 import { searchDrive, selectBook } from "../src/lib/api";
+import type { BookInfo } from "../src/player";
 
 vi.mock("../src/lib/api", () => ({
   searchDrive: vi.fn(async () => [
@@ -13,6 +14,7 @@ vi.mock("../src/lib/api", () => ({
 
 afterEach(() => {
   cleanup();
+  document.body.removeAttribute("tabindex");
   vi.mocked(searchDrive).mockClear();
   vi.mocked(selectBook).mockClear();
 });
@@ -20,6 +22,14 @@ afterEach(() => {
 function submitSearch(query: string) {
   fireEvent.change(screen.getByLabelText("検索"), { target: { value: query } });
   fireEvent.click(screen.getByRole("button", { name: "検索" }));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
 }
 
 describe("LibraryScreen", () => {
@@ -127,5 +137,82 @@ describe("LibraryScreen", () => {
     await screen.findByText("0.pdf");
     expect(screen.getAllByRole("listitem")).toHaveLength(50);
     expect(screen.getByText(/絞り込んでください/)).toBeTruthy();
+  });
+
+  it("keeps Tab inside the dialog while the primary button is disabled", async () => {
+    const pending = deferred<BookInfo>();
+    vi.mocked(selectBook).mockReturnValueOnce(pending.promise);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("本");
+    fireEvent.click(await screen.findByText("本.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "この本を選ぶ" }));
+
+    expect(await screen.findByText("準備中…")).toBeTruthy();
+    const dialog = screen.getByRole("dialog");
+    // jsdom keeps a disabled button focused (and ignores blur() on it), so put
+    // focus on <body> explicitly, as the browser does when the button disables.
+    document.body.tabIndex = -1;
+    document.body.focus();
+    expect(document.activeElement).toBe(document.body);
+
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+
+    expect(fireEvent.keyDown(dialog, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+
+    expect(fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+
+    await act(async () => {
+      pending.resolve({ slug: "b1", title: "本", totalPages: 10 });
+      await pending.promise;
+    });
+  });
+
+  it("cancels with Escape when focus is on the body", async () => {
+    const onSelect = vi.fn();
+    render(<LibraryScreen onSelect={onSelect} onBack={() => {}} />);
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+    const row = screen.getByRole("button", { name: /本\.pdf/ });
+    fireEvent.click(row);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("この本を選びますか？"));
+    const active = document.activeElement as HTMLElement | null;
+    active?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(row);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not leave while selection is in progress", async () => {
+    const pending = deferred<BookInfo>();
+    vi.mocked(selectBook).mockReturnValueOnce(pending.promise);
+    const onSelect = vi.fn();
+    const onBack = vi.fn();
+    render(<LibraryScreen onSelect={onSelect} onBack={onBack} />);
+    submitSearch("本");
+    fireEvent.click(await screen.findByText("本.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "この本を選ぶ" }));
+
+    await screen.findByText("準備中…");
+    const back = screen.getByRole("button", { name: "戻る" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    fireEvent.click(back);
+    fireEvent.keyDown(back, { key: "Enter" });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    await act(async () => {
+      pending.resolve({ slug: "b1", title: "本", totalPages: 10 });
+      await pending.promise;
+    });
+    await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1));
+    expect(onBack).not.toHaveBeenCalled();
   });
 });
