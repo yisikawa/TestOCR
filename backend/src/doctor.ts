@@ -13,7 +13,7 @@ export interface Check {
 export type Runner = (cmd: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
 
 export const defaultRunner: Runner = async (cmd, args) => {
-  const result = await execFileAsync(cmd, args, { encoding: "utf8", windowsHide: true });
+  const result = await execFileAsync(cmd, args, { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   return { stdout: result.stdout, stderr: result.stderr };
 };
 

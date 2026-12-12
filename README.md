@@ -92,7 +92,7 @@ ollama list   # glm-ocr があることを確認
 `tts --page <pageNo>` は `text.json` のそのページの文だけを GPT-SoVITS で音声化し、`audio/chapter_<pageNo>.mp3` と `timings/chapter_<pageNo>.json` を書き出します。`serve` は次の API を提供します。
 
 - `GET /api/book` — 現在の本 `{slug, title, totalPages, path}`。`path` は `drive.json` の Drive パスで、ない場合は省略されます
-- `GET /api/drive/folders?path=<folder>` — 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name, path}]}` で返します。`path` 未指定または空文字は Drive ルートで、応答は `path: ""` / `parent: null` / ルート直下の `folders` です。`parent` が `null` なのはルートのみで、Drive 直下のフォルダの親は `""` です。パスは `/` 区切りに正規化（前後スラッシュ・連続スラッシュ・`.` の除去）し、`..` セグメントを含む場合は 400、rclone 失敗は 500 です。フォルダツリーは初回に Drive 全体を1回走査して `data/m0/drive-folders.json` に保存し（有効期限7日）、以降は保存データから返します。`refresh=1`（または `true`）を付けると再走査します
+- `GET /api/drive/folders?path=<folder>` — 指定フォルダ直下のサブフォルダを `{path, parent, folders:[{name, path}]}` で返します。`path` 未指定または空文字は Drive ルートで、応答は `path: ""` / `parent: null` / ルート直下の `folders` です。`parent` が `null` なのはルートのみで、Drive 直下のフォルダの親は `""` です。パスは `/` 区切りに正規化（前後スラッシュ・連続スラッシュ・`.` の除去）し、`..` セグメントを含む場合は 400、rclone 失敗は 500 です。アクセスした階層は `data/m0/drive-folders.json` に保存し（階層ごとに有効期限7日）、以降は保存データから返します。`refresh=1`（または `true`）を付けると保存分を破棄して再取得します
 - `GET /api/drive/search?q=<query>&folder=<folder>` — 指定フォルダ以下の PDF を rclone で列挙し、パス（ファイル名を含む）の部分一致で絞ります。`folder` は省略すると `M0_GDRIVE_ROOT` 配下、空文字（`folder=`）は Drive 全体、`..` セグメントを含む場合は 400 です。`{files:[{path,name,size,modifiedAt,slug}]}` を最大50件返し、0件は `{"files":[]}` です。`slug` は `slugForFile`（ファイル名の基底 + パスの SHA-1 先頭8桁）で計算されます
 - `POST /api/books/select` — `{path}` を受け、rclone で取得・サイズ/MD5 検証・`drive.json` 保存・PDF 解析まで同期実行して現在の本を切り替え、`{slug,path,title,totalPages}` を返します（パス欠落 400、未発見 404、失敗 500）。検証対象は指定パスの親フォルダのみで、`M0_GDRIVE_ROOT` 外の Drive パスも選択できます。フロントエンドのタイムアウトは 180 秒です
 - `POST /api/pages/<pageNo>/prepare` — そのページを必要なら OCR・文分割し、必要なら GPT-SoVITS で音声化して、`{ pageNo, audioUrl, durationMs, sentences, images }` を返す
@@ -114,7 +114,7 @@ ollama list   # glm-ocr があることを確認
 4. 結果（ファイル名・サイズ・更新日）から本をタップ。現在の本は「再生中」と表示され、選択できません
 5. 確認ダイアログで「この本を選ぶ」を押すと、サーバーが rclone 取得・解析を実行します。完了すると Player に戻り、その本の保存位置から再生します（初めての本はページ1）
 
-フォルダ一覧の取得中は「フォルダを読み込み中…」、失敗時はエラーと「再試行」、サブフォルダが0件のときは「サブフォルダはありません」を表示します。初回はDrive全体のフォルダ走査のため時間がかかることがあります（保存後は高速）。フォルダの取得に失敗しても、現在のフォルダで検索は可能です。
+フォルダ一覧の取得中は「フォルダを読み込み中…」、失敗時はエラーと「再試行」、サブフォルダが0件のときは「サブフォルダはありません」を表示します。初回アクセスのフォルダは取得に少し時間がかかることがあります（一度取得すると保存され高速）。フォルダの取得に失敗しても、現在のフォルダで検索は可能です。
 
 メニューでは表示設定（文字サイズ・画像の高さ・テキスト表示）と自動次ページ送り（既定 ON）を変更でき、本の情報を確認できます。設定は `m0:settings`、本ごとの再生位置は `m0:progress:<slug>`、速度は `m0:speed` に保存されます。旧形式の `m0` は現在の本の slug が判明した時点で自動移行されます。Screen Wake Lock（画面スリープ防止）と音声エラー時の再試行は未実装のフォローアップです。
 

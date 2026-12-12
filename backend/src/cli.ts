@@ -7,8 +7,8 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
-import { downloadFile, listFolderPaths, listPdfs, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
-import { buildFolderTree, isFolderCacheFresh, loadFolderCache, saveFolderCache, type FolderCache } from "./folder-cache.js";
+import { downloadFile, listPdfs, listSubfolders, normalizeDrivePath, normalizeSearch, verifyDownload, type DriveFile, type DriveFolder } from "./drive.js";
+import { isFolderCacheFresh, loadFolderCache, saveFolderCache, type FolderCache } from "./folder-cache.js";
 import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
@@ -668,35 +668,47 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
 
   const folderCacheFile = join(config.dataDir, "drive-folders.json");
   let folderCache: FolderCache | null | undefined;
-  let folderScan: Promise<FolderCache> | null = null;
+  const folderScans = new Map<string, Promise<DriveFolder[]>>();
 
-  async function scanFolders(): Promise<FolderCache> {
-    if (folderScan) return folderScan;
-    folderScan = (async () => {
-      const paths = await listFolderPaths(config, defaultRunner);
-      const cache = { updatedAt: Date.now(), folders: buildFolderTree(paths) };
-      await saveFolderCache(folderCacheFile, cache);
-      folderCache = cache;
-      return cache;
-    })().finally(() => {
-      folderScan = null;
-    });
-    return folderScan;
+  async function fetchSubfolders(path: string): Promise<DriveFolder[]> {
+    const existing = folderScans.get(path);
+    if (existing) return existing;
+    const scan = listSubfolders(config, defaultRunner, path);
+    folderScans.set(path, scan);
+    try {
+      return await scan;
+    } finally {
+      folderScans.delete(path);
+    }
   }
 
   async function listFolders(path: string, refresh = false): Promise<{ path: string; parent: string | null; folders: DriveFolder[] }> {
     const normalized = normalizeDrivePath(path);
     if (folderCache === undefined) folderCache = await loadFolderCache(folderCacheFile);
-    let cache = folderCache;
-    if (refresh || !cache || !isFolderCacheFresh(cache)) {
+    const previous = folderCache;
+    // A refresh starts from an empty tree for this process, so the current
+    // level is fetched again and deeper levels refill on demand.
+    if (refresh) folderCache = { folders: {} };
+
+    const entry = folderCache?.folders[normalized];
+    let folders: DriveFolder[] | null = !refresh && entry && isFolderCacheFresh(entry) ? entry.folders : null;
+    if (folders === null) {
       try {
-        cache = await scanFolders();
+        folders = await fetchSubfolders(normalized);
+        folderCache ??= { folders: {} };
+        folderCache.folders[normalized] = { updatedAt: Date.now(), folders };
+        await saveFolderCache(folderCacheFile, folderCache);
       } catch (error) {
-        // Serve the saved tree if a refresh fails; only fail when there is none.
-        if (!cache) throw error;
+        // Serve a saved level if a refresh fails; only fail when there is none.
+        const fallback = previous?.folders[normalized];
+        if (!fallback) {
+          folderCache = previous;
+          throw error;
+        }
+        folderCache = previous;
+        folders = fallback.folders;
       }
     }
-    const folders = cache?.folders[normalized] ?? [];
     const parent = normalized === "" ? null : normalized.includes("/") ? normalized.slice(0, normalized.lastIndexOf("/")) : "";
     return { path: normalized, parent, folders };
   }

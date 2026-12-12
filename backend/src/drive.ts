@@ -74,17 +74,6 @@ export async function listSubfolders(config: M0Config, runner: Runner, path: str
     .sort((a, b) => a.name.localeCompare(b.name, "ja"));
 }
 
-// Lists every folder under the Drive remote in one recursive call, for the
-// persistent folder-tree cache used by the Library folder navigation.
-export async function listFolderPaths(config: M0Config, runner: Runner): Promise<string[]> {
-  const result = await runner("rclone", ["lsjson", remotePath(config, ""), "--dirs-only", "--recursive"]);
-  const rows = JSON.parse(result.stdout) as Array<Record<string, unknown>>;
-  return rows
-    .filter((row) => row.IsDir === true)
-    .map((row) => normalizeDrivePath(String(row.Path)))
-    .filter((path) => path !== "");
-}
-
 export async function downloadFile(config: M0Config, file: DriveFile, dest: string, runner: Runner): Promise<void> {
   await mkdir(dirname(dest), { recursive: true });
   await runner("rclone", ["copyto", remotePath(config, file.path), dest]);
