@@ -3,15 +3,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePlayer } from "../src/hooks/usePlayer";
 import { preparePage } from "../src/lib/api";
+import type { PlayerPage } from "../src/player";
 
 vi.mock("../src/lib/api", () => ({
-  preparePage: vi.fn(async (pageNo: number) => ({
-    pageNo,
-    audioUrl: `/audio/${pageNo}.mp3`,
-    durationMs: 1000,
-    sentences: [{ text: "一文目。", startMs: 0, endMs: 1000, part: 0 }],
-    images: [],
-  })),
+  preparePage: vi.fn(),
 }));
 
 function Harness({ totalPages, autoAdvance = true }: { totalPages: number; autoAdvance?: boolean }) {
@@ -33,9 +28,20 @@ async function flush() {
   });
 }
 
+function makePage(pageNo: number): PlayerPage {
+  return {
+    pageNo,
+    audioUrl: `/audio/${pageNo}.mp3`,
+    durationMs: 1000,
+    sentences: [{ text: "一文目。", startMs: 0, endMs: 1000, part: 0 }],
+    images: [],
+  };
+}
+
 beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers();
+  vi.mocked(preparePage).mockImplementation(async (pageNo: number) => makePage(pageNo));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => {});
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 });
@@ -44,7 +50,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  vi.mocked(preparePage).mockClear();
+  vi.mocked(preparePage).mockReset();
 });
 
 describe("usePlayer prefetch", () => {
@@ -109,5 +115,42 @@ describe("usePlayer page steps", () => {
 
     expect(preparePage).toHaveBeenCalledWith(3);
     expect(preparePage).not.toHaveBeenCalledWith(2);
+  });
+
+  it("jumps to the latest target after an in-flight prepare instead of queueing it", async () => {
+    let resolveTwo!: (value: PlayerPage) => void;
+    const pageTwo = new Promise<PlayerPage>((resolve) => {
+      resolveTwo = resolve;
+    });
+    vi.mocked(preparePage).mockImplementation(async (pageNo: number) => {
+      if (pageNo === 2) return pageTwo;
+      return makePage(pageNo);
+    });
+
+    render(<Harness totalPages={5} />);
+    await flush();
+
+    const next = screen.getByRole("button", { name: "next" });
+    fireEvent.click(next);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    await flush();
+    expect(preparePage).toHaveBeenCalledWith(2);
+
+    // Both presses land while page 2 is still being prepared.
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(preparePage).not.toHaveBeenCalledWith(3);
+    expect(preparePage).not.toHaveBeenCalledWith(4);
+
+    await act(async () => {
+      resolveTwo(makePage(2));
+      await pageTwo;
+    });
+    await flush();
+
+    expect(preparePage).toHaveBeenCalledWith(4);
+    expect(preparePage).not.toHaveBeenCalledWith(3);
   });
 });

@@ -101,6 +101,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   const preparedSlugRef = useRef<string | null>(null);
   const prefetchedRef = useRef<string | null>(null);
   const pendingStepRef = useRef<{ timer: number; target: number; seekLastPart: boolean } | null>(null);
+  const desiredStepRef = useRef<{ target: number; seekLastPart: boolean } | null>(null);
 
   const totalPages = Number(book?.totalPages ?? 0) || 0;
   const bookSlug = book ? (book.slug ?? "current") : null;
@@ -234,6 +235,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
     if (bookSlug === null || preparedSlugRef.current === bookSlug) return;
     cancelPendingStep();
+    desiredStepRef.current = null;
     save();
     preparedSlugRef.current = bookSlug;
     slugRef.current = bookSlug;
@@ -262,6 +264,15 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     const saved = loadProgress(bookSlug) ?? { page: 1, position: 0 };
     void prepareAndPlay(saved.page, saved.position, true);
   }, [book, bookSlug, prepareAndPlay, save, cancelPendingStep]);
+
+  // Jump to the last requested page once the in-flight prepare finishes.
+  useEffect(() => {
+    if (preparing) return;
+    const desired = desiredStepRef.current;
+    if (desired === null) return;
+    desiredStepRef.current = null;
+    void prepareAndPlay(desired.target, 0, true, desired.seekLastPart);
+  }, [preparing, prepareAndPlay]);
 
   useEffect(() => () => cancelPendingStep(), [cancelPendingStep]);
 
@@ -385,11 +396,17 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
     const total = totalPagesRef.current;
     if (total <= 0) return;
-    const base = pendingStepRef.current?.target ?? current;
+    const base = pendingStepRef.current?.target ?? desiredStepRef.current?.target ?? current;
     const pageTarget = clampPage(base + direction, total);
-    if (pageTarget === current && pendingStepRef.current === null) return;
+    if (pageTarget === current && pendingStepRef.current === null && desiredStepRef.current === null) return;
     const seekLastPart = direction < 0;
     cancelPendingStep();
+    if (preparingRef.current) {
+      // A prepare is already running. Remember only the latest target and jump
+      // there when it finishes, instead of queueing every intermediate page.
+      desiredStepRef.current = { target: pageTarget, seekLastPart };
+      return;
+    }
     const timer = window.setTimeout(() => {
       pendingStepRef.current = null;
       void prepareAndPlay(pageTarget, 0, true, seekLastPart);
@@ -398,8 +415,15 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   };
   const submitPage = () => {
     const page = Number(pageInput);
-    if (pageInput !== "" && Number.isInteger(page)) void prepareAndPlay(page, 0, true);
-    else setPageInput(String(current));
+    if (pageInput === "" || !Number.isInteger(page)) {
+      setPageInput(String(current));
+      return;
+    }
+    if (preparingRef.current) {
+      desiredStepRef.current = { target: clampPage(page, totalPagesRef.current), seekLastPart: false };
+      return;
+    }
+    void prepareAndPlay(page, 0, true);
   };
 
   const retry = () => {
