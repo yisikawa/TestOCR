@@ -38,7 +38,7 @@ export interface BuildServerOptions {
   getBook: () => BookSummary;
   getAudioDir: () => string;
   resolvePageImage: (pageNo: number, part: number) => string | null;
-  preparePage: (pageNo: number) => Promise<PlayerPage>;
+  preparePage: (pageNo: number, prefetch?: boolean) => Promise<PlayerPage>;
   searchDrive?: (query: string, folder?: string) => Promise<DriveSearchFile[]>;
   listDriveFolders?: (path: string) => Promise<DriveFolderListing>;
   selectBook?: (path: string) => Promise<BookSummary | null>;
@@ -119,7 +119,8 @@ export function buildServer(options: BuildServerOptions) {
       const pageNo = Number(page);
       const { totalPages } = options.getBook();
       if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > totalPages) return reply.code(404).send({ error: "page not found" });
-      return options.preparePage(pageNo);
+      const body = (request.body ?? {}) as { prefetch?: unknown };
+      return options.preparePage(pageNo, body.prefetch === true);
     });
     app.get("/api/pages/:page/image/:part", async (request, reply) => {
       const { page, part } = request.params as { page: string; part: string };

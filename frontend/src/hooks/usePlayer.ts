@@ -16,6 +16,7 @@ import {
 } from "../player";
 
 const SPEED_KEY = "m0:speed";
+const PREFETCH_DELAY_MS = 2_000;
 
 export const SPEED_OPTIONS = [
   { value: 0.75, label: "0.75x" },
@@ -97,6 +98,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   const slugRef = useRef(book ? (book.slug ?? "current") : "current");
   const loadedSlugRef = useRef<string | null>(null);
   const preparedSlugRef = useRef<string | null>(null);
+  const prefetchedRef = useRef<string | null>(null);
 
   const totalPages = Number(book?.totalPages ?? 0) || 0;
   const bookSlug = book ? (book.slug ?? "current") : null;
@@ -249,6 +251,22 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     const saved = loadProgress(bookSlug) ?? { page: 1, position: 0 };
     void prepareAndPlay(saved.page, saved.position, true);
   }, [book, bookSlug, prepareAndPlay, save]);
+
+  // Warm the next page once the current page is ready, so auto-advance does
+  // not start from a cold image/OCR/TTS pipeline. The request is fire-and-forget;
+  // failures are ignored and the page is prepared normally when reached.
+  useEffect(() => {
+    if (!book || !options.autoAdvance || preparing || error) return;
+    if (totalPages <= 0 || current >= totalPages) return;
+    const next = current + 1;
+    const key = `${bookSlug}:${next}`;
+    if (prefetchedRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      prefetchedRef.current = key;
+      void preparePage(next, true).catch(() => undefined);
+    }, PREFETCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [book, bookSlug, options.autoAdvance, preparing, error, current, totalPages]);
 
   useEffect(() => {
     if (!("mediaSession" in navigator) || !book) return;

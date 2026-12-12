@@ -571,12 +571,17 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   let engine: GptSovitsEngine | undefined;
   let queue: Promise<unknown> = Promise.resolve();
 
-  async function prepare(pageNo: number): Promise<PlayerPage> {
+  async function prepare(pageNo: number, prefetch: boolean, requestedAt: number): Promise<PlayerPage> {
     const { dir, info } = current;
     let state = current.state;
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
+    const queueWaitMs = Date.now() - requestedAt;
+    const imagesStart = Date.now();
     const images = await prepareImages(config, dir, info, pageNo);
+    const imagesMs = Date.now() - imagesStart;
+    const textStart = Date.now();
     state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+    const textMs = Date.now() - textStart;
     current.state = state;
     const page = state.pages.find((item) => item.pageNo === pageNo);
     if (!page?.fingerprint) throw new Error(`page ${pageNo} has no text fingerprint`);
@@ -593,10 +598,13 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         timings = null;
       }
     }
+    const audioCached = timings !== null;
+    let ttsMs = 0;
     if (!timings) {
       await unlink(audioPath).catch(() => undefined);
       await unlink(timingsPath).catch(() => undefined);
       engine ??= new GptSovitsEngine(config);
+      const ttsStart = Date.now();
       const result = await synthesizeChapter({
         chapterIdx: pageNo,
         sentences: page.sentences,
@@ -608,8 +616,20 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
         timingsDir: join(dir, "timings"),
         fingerprint: audioFp,
       });
+      ttsMs = Date.now() - ttsStart;
       timings = result.timings;
     }
+    console.log(JSON.stringify({
+      event: "prepare",
+      pageNo,
+      prefetch,
+      queueWaitMs,
+      imagesMs,
+      textMs,
+      ttsMs,
+      audioCached,
+      totalMs: Date.now() - requestedAt,
+    }));
     const counts = sentenceCountsByPart(dir, info, pageNo, lang);
     return {
       pageNo,
@@ -620,8 +640,18 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     };
   }
 
-  function preparePage(pageNo: number): Promise<PlayerPage> {
-    const run = queue.then(() => prepare(pageNo), () => prepare(pageNo));
+  const inFlight = new Map<number, Promise<PlayerPage>>();
+
+  function preparePage(pageNo: number, prefetch = false): Promise<PlayerPage> {
+    const existing = inFlight.get(pageNo);
+    if (existing) return existing;
+    const requestedAt = Date.now();
+    const run = queue.then(() => prepare(pageNo, prefetch, requestedAt), () => prepare(pageNo, prefetch, requestedAt));
+    inFlight.set(pageNo, run);
+    const cleanup = () => {
+      if (inFlight.get(pageNo) === run) inFlight.delete(pageNo);
+    };
+    run.then(cleanup, cleanup);
     queue = run.then(() => undefined, () => undefined);
     return run;
   }
@@ -643,28 +673,52 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   }
 
   async function selectBook(path: string): Promise<BookSummary | null> {
+    const requestedAt = Date.now();
     const run = queue.then(async () => {
+      const queueWaitMs = Date.now() - requestedAt;
       const normalizedPath = normalizeDrivePath(path);
       const slash = normalizedPath.lastIndexOf("/");
       const dir = slash === -1 ? "" : normalizedPath.slice(0, slash);
+      const listStart = Date.now();
       const files = await listPdfs(config, defaultRunner, dir);
+      const listMs = Date.now() - listStart;
       const file = files.find((item) => item.path === normalizedPath);
       if (!file) return null;
       const nextSlug = slugForFile(file);
       const nextDir = bookDir(config, nextSlug);
       const dest = join(nextDir, "source.pdf");
+      const downloadStart = Date.now();
       await downloadFile(config, file, dest, defaultRunner);
+      const downloadMs = Date.now() - downloadStart;
+      const verifyStart = Date.now();
       verifyDownload(dest, file);
+      const verifyMs = Date.now() - verifyStart;
       await mkdir(nextDir, { recursive: true });
       await writeFile(join(nextDir, "drive.json"), JSON.stringify(file, null, 2));
       // ensurePagesInfo validates an existing analysis only; a newly fetched
       // book has no pages.json yet, so analyze it here (same as `analyze`).
+      const analyzeStart = Date.now();
       const pagesPath = join(nextDir, "pages.json");
       const nextInfo = existsSync(pagesPath)
         ? await ensurePagesInfo(config, nextDir, lang)
         : await analyzeBook(config, nextDir, lang);
+      const analyzeMs = Date.now() - analyzeStart;
+      const textStart = Date.now();
       const nextState = await loadTextState(nextDir, nextInfo);
+      const textMs = Date.now() - textStart;
       current = { slug: nextSlug, path: file.path, dir: nextDir, info: nextInfo, state: nextState };
+      console.log(JSON.stringify({
+        event: "select",
+        path: file.path,
+        slug: current.slug,
+        queueWaitMs,
+        listMs,
+        downloadMs,
+        verifyMs,
+        analyzeMs,
+        textMs,
+        totalMs: Date.now() - requestedAt,
+      }));
       return { slug: current.slug, path: current.path, title: current.state.title, totalPages: current.info.pageCount };
     });
     queue = run.then(() => undefined, () => undefined);

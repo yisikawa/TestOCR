@@ -49,10 +49,14 @@ export function fetchBook(): Promise<BookInfo> {
   return request<BookInfo>("/api/book", { method: "GET" }, 30_000);
 }
 
-export function preparePage(pageNo: number): Promise<PlayerPage> {
+export function preparePage(pageNo: number, prefetch = false): Promise<PlayerPage> {
   return request<PlayerPage>(
     `/api/pages/${pageNo}/prepare`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prefetch ? { prefetch: true } : {}),
+    },
     300_000,
   );
 }

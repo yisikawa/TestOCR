@@ -34,7 +34,7 @@ describe("server", () => {
     const driveFiles: DriveSearchFile[] = [
       { path: "Books/本.pdf", name: "本.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z", slug: "本-0123abcd" },
     ];
-    const prepared: number[] = [];
+    const prepared: Array<{ page: number; prefetch?: boolean }> = [];
     const app = buildServer({
       getBook: () => book,
       getAudioDir: () => activeAudioDir,
@@ -44,8 +44,8 @@ describe("server", () => {
         if (pageNo === 2 && part === 0) return join(imageDir, "missing.jpg");
         return null;
       },
-      preparePage: async (pageNo) => {
-        prepared.push(pageNo);
+      preparePage: async (pageNo, prefetch) => {
+        prepared.push({ page: pageNo, prefetch });
         return {
           pageNo,
           audioUrl: `/audio/${pageNo}.mp3`,
@@ -74,11 +74,14 @@ describe("server", () => {
       sentences: [{ text: "一文目。", startMs: 0, endMs: 1000, part: 0 }],
       images: [{ part: 0, url: "/api/pages/1/image/0" }],
     });
-    expect(prepared).toEqual([1]);
+    expect(prepared).toEqual([{ page: 1, prefetch: false }]);
+    const prefetch = await app.inject({ method: "POST", url: "/api/pages/2/prepare", headers: { "content-type": "application/json" }, payload: { prefetch: true } });
+    expect(prefetch.statusCode).toBe(200);
+    expect(prepared).toEqual([{ page: 1, prefetch: false }, { page: 2, prefetch: true }]);
     expect((await app.inject({ method: "POST", url: "/api/pages/abc/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST", url: "/api/pages/0/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
     expect((await app.inject({ method: "POST", url: "/api/pages/11/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
-    expect(prepared).toEqual([1]);
+    expect(prepared).toEqual([{ page: 1, prefetch: false }, { page: 2, prefetch: true }]);
     expect((await app.inject({ method: "GET", url: "/api/chapters" })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/settings" })).statusCode).toBe(404);
     expect((await app.inject({ method: "POST", url: "/api/settings", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
@@ -127,7 +130,7 @@ describe("server", () => {
 
     // The routes read the current book and audio directory on every request.
     expect((await app.inject({ method: "POST", url: "/api/pages/6/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
-    expect(prepared).toEqual([1]);
+    expect(prepared).toEqual([{ page: 1, prefetch: false }, { page: 2, prefetch: true }]);
     const switched = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=-10" } });
     expect(switched.statusCode).toBe(206);
     expect(switched.headers["content-range"]).toBe("bytes 2990-2999/3000");
