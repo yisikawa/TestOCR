@@ -70,10 +70,12 @@ Fastify が mkcert 証明書（`M0_TLS_CERT` / `M0_TLS_KEY`）で直接 HTTPS �
 | `paragraphPauseMs` | `M0_PARAGRAPH_PAUSE_MS` | `400` |
 | `audioBitrate` | `M0_AUDIO_BITRATE` | `96k` |
 | `audioSampleRate` | `M0_AUDIO_SAMPLE_RATE` | `24000` |
+| `audioChannels` | `M0_AUDIO_CHANNELS` | `1`（1 または 2） |
+| `ttsTextSplitMethod` | `M0_TTS_TEXT_SPLIT_METHOD` | `cut5` |
 
 **削除済み（現行に存在しない）**: `M0_DOCAI_*`、`GOOGLE_APPLICATION_CREDENTIALS`、`textLayerMinChars`（旧 `M0_TEXT_LAYER_MIN_CHARS`）、LLM 整形用 `ollamaModel` / `ollamaTimeoutMs`。
 **追加設定（2026-12-11）**: `M0_TLS_CERT` / `M0_TLS_KEY`（mkcert 証明書。両方設定時は HTTPS、未設定時は従来どおり HTTP 127.0.0.1:8001）、`M0_SERVE_HOST`（HTTPS 時のバインド先。既定 `0.0.0.0`）。
-**旧 v2（Git 履歴）の製品設定（未実装）**: `ocr_engine`、`spread_split`、`force_ocr`、`remove_ruby`、`remove_furigana_parens`、`remove_headers_footers`、`skip_toc_tts`、`chapter_fallback_chars_*`、`user_dictionary`、`audio_channels`、`tts_text_split_method`（`cut5` 固定）、`tts_retry_attempts`（3 固定）、キャッシュ容量・ディスク・ジョブ履歴系。
+**旧 v2（Git 履歴）の製品設定（未実装）**: `ocr_engine`、`spread_split`、`force_ocr`、`remove_ruby`、`remove_furigana_parens`、`remove_headers_footers`、`skip_toc_tts`、`chapter_fallback_chars_*`、`user_dictionary`、`tts_retry_attempts`（3 固定）、キャッシュ容量・ディスク・ジョブ履歴系。`audio_channels` / `tts_text_split_method` は 2026-12-12 に現行設定（`M0_AUDIO_CHANNELS` / `M0_TTS_TEXT_SPLIT_METHOD`）として実装済み。
 
 ## 4. データ形式（現行）
 
@@ -163,10 +165,10 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 ```json
 {
   "pageNo": 9,
-  "audioUrl": "/audio/9.mp3",
+  "audioUrl": "/audio/9.mp3?v=9e30997e",
   "durationMs": 173520,
   "sentences": [ { "text": "…", "startMs": 0, "endMs": 5620, "part": 0 } ],
-  "images": [ { "part": 0, "url": "/api/pages/9/image/0" } ]
+  "images": [ { "part": 0, "url": "/api/pages/9/image/0?v=c2ae7ab2" } ]
 }
 ```
 
@@ -250,14 +252,14 @@ Fastify が mkcert 証明書で `0.0.0.0:3001` を直接 HTTPS 配信する（Ca
 | D1 | 製品のコンテンツ単位 | ページ単位（`prepare`/`chapter_<pageNo>`） | ページ単位 / 章単位（旧 v2・Git 履歴） | ページ単位を正式採用し、章は将来の上位概念として再設計 |
 | D2 | glm-ocr の位置づけ | ローカル OCR の主力 | 製品採用 / M0 限定 | 製品採用（ローカル・実績あり） |
 | D3 | OCR 生データの保持 | 派生キャッシュとして扱う | 保持保証 / 破棄可能 | 破棄可能（fingerprint 不一致で削除） |
-| D4 | LAN 公開の認証 | 認証なし（Caddy で LAN 公開） | M0 は省略と明記 / 認証を追加 | M0 は「LAN 信頼」と明記し、M1 で認証。README に警告を記載 |
+| D4 | LAN 公開の認証 | 認証なし（Fastify HTTPS で LAN 公開） | M0 は省略と明記 / 認証を追加 | M0 は「LAN 信頼」と明記し、M1 で認証。README に警告を記載 |
 | D5 | TLS / 公開経路 | mkcert + Fastify 直接 HTTPS（LAN 3001） | **決定・実装済み（2026-12-11）: Caddy を廃止** | — |
 | D6 | 旧 Document AI キャッシュの扱い | CINV により初回アクセス時に自動無効化 | 自動無効化 / 手動削除 | 自動無効化（実装済み 2026-12-12） |
 
 ## 11. 既知の残課題
 
-- `settings.json` の残骸、README の manifest 記述・「全ページ一括処理なし」記述のずれ
-- プレイヤーの未コミット変更（70vh・速度4種・±15秒削除・3桁入力・PWA）が設計書に未反映
+- `settings.json` の残骸（現行コードは読まない）
+- 旧命名の `_silence_<pause>.wav` は新命名（`_silence_<pause>_<rate>_<ch>.wav`）に移行したため未使用のまま残る（微小なディスクリーク）
 - 旧 v2（Git 履歴）の M1 項目（認証、DB/Drizzle、ジョブキュー、SSE、フル API、サービスワーカー、章単位UI）は未実装
 
 ## 12. 変更時のチェックリスト

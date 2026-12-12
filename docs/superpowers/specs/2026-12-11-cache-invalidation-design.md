@@ -8,7 +8,7 @@
 
 ## 1. 目的
 
-派生キャッシュ（OCR、ページ画像、`text.json`、音声/timings、`tts_cache`、ブラウザキャッシュ）は現在、存在すれば無条件に再利用される。モデル・方向・DPI・声・設定・PDF を変えても自動では無効化されず、`--force` や手動削除に頼っている。本設計では**入力のフィンガープリントを各成果物に記録し、不一致を検出したら自動で削除・再生成する**ことで、キャッシュ陳腐化を構造的に防ぐ。
+派生キャッシュ（OCR、ページ画像、`text.json`、音声/timings、`tts_cache`、ブラウザキャッシュ）は、実装前は存在すれば無条件に再利用され、モデル・方向・DPI・声・設定・PDF を変えても自動では無効化されず、`--force` や手動削除に頼っていた。本設計では**入力のフィンガープリントを各成果物に記録し、不一致を検出したら自動で削除・再生成する**ことで、キャッシュ陳腐化を構造的に防ぐ（2026-12-12 実装済み）。
 
 特に次の既知の穴を塞ぐ。
 
@@ -109,7 +109,7 @@
 2. `analysisFingerprint` が無い、または不一致なら `analyzePdf` を再実行して `pages.json` を上書きし、`sourceSha256` / `analyzeVersion` / `analysisFingerprint` を保存する（再解析は数秒）
 3. `serve` は続けて起動時 GC を行う（**パターン限定**）
    - `tmp/`: `p\d{4}\.jpg` / `p\d{4}_(right|left)\.jpg` / `p\d{4}\.meta\.json` のみ対象。ページ数超過・part 構成不一致・`renderFp` 不一致を削除。`model-compare/` や未知ファイルは触らない
-   - `ocr/`: `p\d{4}_\d\.json\.gz` のみ対象。ページ数超過・part 構成不一致・`ocrFp` 不一致を削除
+   - `ocr/`: `p\d{4}_\d\.json\.gz` のみ対象。ページ数超過・part 構成不一致・`ocrFp` 不一致を削除。ダイジェストが `"unavailable"` の場合は削除しない
    - `tts_cache/`: `<64hex>.mp3` と `<64hex>.asm.wav` のみ対象。`text.json` の全ページの文から現行プロファイルで `sentenceCacheKey` を再計算し、集合に無い組を削除。プロファイルを構築できない場合は警告してスキップ
    - `audio/` と `timings/`: `chapter_<n>.mp3` / `chapter_<n>.json` のうち `n > pageCount` のみ削除。`chapter_0`、`_silence_<pause>_<rate>_<ch>.wav`（音声形式ごとに別ファイル）、`*_concat.txt`、`*.asm.wav` は触らない
 
