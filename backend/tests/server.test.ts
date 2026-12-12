@@ -2,31 +2,43 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildServer } from "../src/server.js";
+import { buildServer, type BookSummary, type DriveSearchFile } from "../src/server.js";
+
+function writeFrontend(frontendDir: string): void {
+  mkdirSync(frontendDir, { recursive: true });
+  writeFileSync(
+    join(frontendDir, "index.html"),
+    '<!doctype html><html><head><link rel="manifest" href="/manifest.json"></head><body>player</body></html>',
+  );
+  writeFileSync(join(frontendDir, "manifest.json"), JSON.stringify({ name: "M0 Player" }));
+}
 
 describe("server", () => {
   it("serves book info, prepares pages, streams range audio, and serves page images", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m0-server-"));
     const audioDir = join(dir, "audio");
+    const secondAudioDir = join(dir, "audio2");
     const imageDir = join(dir, "pages");
     mkdirSync(audioDir, { recursive: true });
+    mkdirSync(secondAudioDir, { recursive: true });
     mkdirSync(imageDir, { recursive: true });
     writeFileSync(join(audioDir, "chapter_1.mp3"), Buffer.alloc(5000, 1));
+    writeFileSync(join(secondAudioDir, "chapter_1.mp3"), Buffer.alloc(3000, 2));
     const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
     writeFileSync(join(imageDir, "p1_0.jpg"), imageBytes);
     const frontendDir = join(dir, "frontend");
-    mkdirSync(frontendDir, { recursive: true });
-    writeFileSync(
-      join(frontendDir, "index.html"),
-      '<!doctype html><html><head><link rel="manifest" href="/manifest.json"></head><body>player</body></html>',
-    );
-    writeFileSync(join(frontendDir, "manifest.json"), JSON.stringify({ name: "M0 Player" }));
+    writeFrontend(frontendDir);
+
+    let book: BookSummary = { slug: "b1", title: "吾輩は猫である", totalPages: 10 };
+    let activeAudioDir = audioDir;
+    const driveFiles: DriveSearchFile[] = [
+      { path: "Books/本.pdf", name: "本.pdf", size: 10, modifiedAt: "2026-12-10T00:00:00Z", slug: "本-0123abcd" },
+    ];
     const prepared: number[] = [];
     const app = buildServer({
-      audioDir,
+      getBook: () => book,
+      getAudioDir: () => activeAudioDir,
       frontendRoot: frontendDir,
-      title: "吾輩は猫である",
-      totalPages: 10,
       resolvePageImage: (pageNo, part) => {
         if (pageNo === 1 && part === 0) return join(imageDir, "p1_0.jpg");
         if (pageNo === 2 && part === 0) return join(imageDir, "missing.jpg");
@@ -42,10 +54,17 @@ describe("server", () => {
           images: [{ part: 0, url: `/api/pages/${pageNo}/image/0` }],
         };
       },
+      searchDrive: async (query) => driveFiles.filter((file) => !query || file.name.includes(query)),
+      selectBook: async (path) => {
+        if (path !== "Books/本.pdf") return null;
+        activeAudioDir = secondAudioDir;
+        book = { slug: "b2", title: "本2", totalPages: 5 };
+        return book;
+      },
     });
     await app.ready();
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ status: "ok" });
-    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ title: "吾輩は猫である", totalPages: 10 });
+    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b1", title: "吾輩は猫である", totalPages: 10 });
     const prepare = await app.inject({ method: "POST", url: "/api/pages/1/prepare", headers: { "content-type": "application/json" }, payload: {} });
     expect(prepare.statusCode).toBe(200);
     expect(prepare.json()).toEqual({
@@ -94,6 +113,41 @@ describe("server", () => {
     const manifest = await app.inject({ method: "GET", url: "/manifest.json" });
     expect(manifest.statusCode).toBe(200);
     expect(manifest.headers["content-type"]).toContain("application/json");
+
+    const search = await app.inject({ method: "GET", url: "/api/drive/search?q=本" });
+    expect(search.statusCode).toBe(200);
+    expect(search.json()).toEqual({ files: driveFiles });
+    expect((await app.inject({ method: "GET", url: "/api/drive/search?q=存在しない" })).json()).toEqual({ files: [] });
+    expect((await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(400);
+    expect((await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/別.pdf" } })).statusCode).toBe(404);
+    const select = await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/本.pdf" } });
+    expect(select.statusCode).toBe(200);
+    expect(select.json()).toEqual({ slug: "b2", title: "本2", totalPages: 5 });
+    expect((await app.inject({ method: "GET", url: "/api/book" })).json()).toEqual({ slug: "b2", title: "本2", totalPages: 5 });
+
+    // The routes read the current book and audio directory on every request.
+    expect((await app.inject({ method: "POST", url: "/api/pages/6/prepare", headers: { "content-type": "application/json" }, payload: {} })).statusCode).toBe(404);
+    expect(prepared).toEqual([1]);
+    const switched = await app.inject({ method: "GET", url: "/audio/1.mp3", headers: { range: "bytes=-10" } });
+    expect(switched.statusCode).toBe(206);
+    expect(switched.headers["content-range"]).toBe("bytes 2990-2999/3000");
+    await app.close();
+  });
+
+  it("returns 404 for search and selection when the handlers are not configured", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "m0-server-optional-"));
+    const frontendDir = join(dir, "frontend");
+    writeFrontend(frontendDir);
+    const app = buildServer({
+      getBook: () => ({ slug: "b1", title: "本", totalPages: 1 }),
+      getAudioDir: () => join(dir, "audio"),
+      frontendRoot: frontendDir,
+      resolvePageImage: () => null,
+      preparePage: async (pageNo) => ({ pageNo, audioUrl: "", durationMs: 0, sentences: [], images: [] }),
+    });
+    await app.ready();
+    expect((await app.inject({ method: "GET", url: "/api/drive/search?q=本" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/api/books/select", headers: { "content-type": "application/json" }, payload: { path: "Books/本.pdf" } })).statusCode).toBe(404);
     await app.close();
   });
 });

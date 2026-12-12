@@ -55,22 +55,48 @@ describe("LibraryScreen", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("marks the current book and can cancel the dialog", async () => {
+  it("marks the current book by its server slug and disables selecting it", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce([
+      { path: "Books/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z", slug: "本-0123abcd" },
+    ]);
     const onSelect = vi.fn();
     render(<LibraryScreen onSelect={onSelect} onBack={() => {}} currentSlug="本-0123abcd" />);
     submitSearch("本");
     await screen.findByText("本.pdf");
-    expect(screen.getByText("再生中")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("本.pdf"));
-    expect(screen.getByText(/再生を停止して本を切り替えます/)).toBeTruthy();
+    const row = screen.getByRole("button", { name: /本\.pdf/ }) as HTMLButtonElement;
+    expect(screen.getByText("再生中")).toBeTruthy();
+    expect(row.disabled).toBe(true);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(row);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/再生を停止して/)).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps the name-base fallback when the server omits the slug", async () => {
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} currentSlug="本-0123abcd" />);
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+    expect(screen.getByText("再生中")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /本\.pdf/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("does not mark a same-named file whose server slug differs", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce([
+      { path: "Other/本.pdf", name: "本.pdf", size: 2048, modifiedAt: "2026-12-10T12:34:56Z", slug: "本-ffffffff" },
+    ]);
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} currentSlug="本-0123abcd" />);
+    submitSearch("本");
+    await screen.findByText("本.pdf");
+
+    expect(screen.queryByText("再生中")).toBeNull();
+    const row = screen.getByRole("button", { name: /本\.pdf/ }) as HTMLButtonElement;
+    expect(row.disabled).toBe(false);
+    fireEvent.click(row);
+    expect(screen.getByRole("dialog")).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
-
-    fireEvent.click(screen.getByText("本.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("does not search on an empty query", () => {
@@ -137,6 +163,40 @@ describe("LibraryScreen", () => {
     await screen.findByText("0.pdf");
     expect(screen.getAllByRole("listitem")).toHaveLength(50);
     expect(screen.getByText(/絞り込んでください/)).toBeTruthy();
+  });
+
+  it("asks to narrow the search when the backend returns its 50-file limit", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce(
+      Array.from({ length: 50 }, (_, index) => ({
+        path: `Books/${index}.pdf`,
+        name: `${index}.pdf`,
+        size: 1024,
+        modifiedAt: "2026-12-10T12:34:56Z",
+      })),
+    );
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("pdf");
+
+    await screen.findByText("0.pdf");
+    expect(screen.getAllByRole("listitem")).toHaveLength(50);
+    expect(screen.getByText(/絞り込んでください/)).toBeTruthy();
+  });
+
+  it("does not ask to narrow the search below the limit", async () => {
+    vi.mocked(searchDrive).mockResolvedValueOnce(
+      Array.from({ length: 49 }, (_, index) => ({
+        path: `Books/${index}.pdf`,
+        name: `${index}.pdf`,
+        size: 1024,
+        modifiedAt: "2026-12-10T12:34:56Z",
+      })),
+    );
+    render(<LibraryScreen onSelect={() => {}} onBack={() => {}} />);
+    submitSearch("pdf");
+
+    await screen.findByText("0.pdf");
+    expect(screen.getAllByRole("listitem")).toHaveLength(49);
+    expect(screen.queryByText(/絞り込んでください/)).toBeNull();
   });
 
   it("keeps Tab inside the dialog while the primary button is disabled", async () => {

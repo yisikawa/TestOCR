@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -6,13 +7,13 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { bookDir, loadConfig, type M0Config } from "./config.js";
 import { defaultRunner, runDoctor } from "./doctor.js";
-import { downloadFile, listPdfs, normalizeSearch, verifyDownload } from "./drive.js";
+import { downloadFile, listPdfs, normalizeSearch, verifyDownload, type DriveFile } from "./drive.js";
 import { ANALYZE_VERSION, analyzeFingerprint, audioFingerprint, ocrFingerprint, renderFingerprint, sha256File, shortFingerprint, textFingerprint } from "./fingerprint.js";
 import { analyzePdf, renderPageJpeg, renderSpreadHalves, type PdfInfo, type RenderedImage } from "./pdf.js";
 import { fetchOllamaModelDigest, GlmOcrEngine, loadOcrResult, saveOcrResult, type OcrEngine } from "./ocr.js";
 import { buildSentences, detectLanguage, upsertTextPage, type TextPage, type TextState } from "./text.js";
 import { buildVoiceProfile, GptSovitsEngine, sentenceCacheKey, synthesizeChapter, type PageTimings, type VoiceProfile } from "./tts.js";
-import { buildServer, defaultFrontendRoot, type PlayerImage, type PlayerPage } from "./server.js";
+import { buildServer, defaultFrontendRoot, type BookSummary, type DriveSearchFile, type PlayerImage, type PlayerPage } from "./server.js";
 
 export function parsePages(value: string): number[] {
   const pages = new Set<number>();
@@ -468,15 +469,15 @@ async function cmdFetch(config: M0Config, drivePath: string, slug: string): Prom
   console.log(`downloaded ${file.path} -> ${dest}`);
 }
 
-async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise<void> {
-  const dir = bookDir(config, slug);
-  const info = await analyzePdf(join(dir, "source.pdf"), config, lang);
+async function analyzeBook(config: M0Config, dir: string, lang: string): Promise<PdfInfo> {
+  const sourcePath = join(dir, "source.pdf");
+  const info = await analyzePdf(sourcePath, config, lang);
   const drivePath = join(dir, "drive.json");
   if (existsSync(drivePath)) {
     const drive = await readJson<{ name: string }>(drivePath);
     info.title = drive.name.replace(/\.pdf$/i, "");
   }
-  const sourceSha256 = sha256File(join(dir, "source.pdf"));
+  const sourceSha256 = sha256File(sourcePath);
   info.sourceSha256 = sourceSha256;
   info.analyzeVersion = ANALYZE_VERSION;
   info.analysisFingerprint = analyzeFingerprint({
@@ -486,6 +487,12 @@ async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise
     lang,
   });
   await writeFile(join(dir, "pages.json"), JSON.stringify(info, null, 2));
+  return info;
+}
+
+async function cmdAnalyze(config: M0Config, slug: string, lang: string): Promise<void> {
+  const dir = bookDir(config, slug);
+  const info = await analyzeBook(config, dir, lang);
   console.log(`pages=${info.pageCount} spreads=${info.pages.filter((page) => page.isSpread).length} toc=${info.toc.length} direction=${info.writingDirection} title=${info.title}`);
 }
 
@@ -532,18 +539,33 @@ async function cmdTts(config: M0Config, slug: string, pageNo: number, lang: stri
   console.log(`audio=${result.audioPath} durationMs=${result.durationMs} sentences=${page.sentences.length}`);
 }
 
+interface CurrentBook { slug: string; dir: string; info: PdfInfo; state: TextState }
+
+function slugForFile(file: DriveFile): string {
+  const base = file.name
+    .replace(/\.pdf$/i, "")
+    .replace(/[^\p{L}\p{N}-]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "book";
+  const hash = createHash("sha1").update(file.path).digest("hex").slice(0, 8);
+  return `${base}-${hash}`;
+}
+
 async function cmdServe(config: M0Config, slug: string, port: number, lang: string): Promise<void> {
   const dir = bookDir(config, slug);
   const info = await ensurePagesInfo(config, dir, lang);
-  let state = await loadTextState(dir, info);
+  let current: CurrentBook = { slug, dir, info, state: await loadTextState(dir, info) };
   let profile: VoiceProfile | undefined;
   let engine: GptSovitsEngine | undefined;
   let queue: Promise<unknown> = Promise.resolve();
 
   async function prepare(pageNo: number): Promise<PlayerPage> {
+    const { dir, info } = current;
+    let state = current.state;
     if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > info.pageCount) throw new Error(`page out of range: ${pageNo}`);
     const images = await prepareImages(config, dir, info, pageNo);
     state = await ensureTextPage(config, dir, info, state, pageNo, lang);
+    current.state = state;
     const page = state.pages.find((item) => item.pageNo === pageNo);
     if (!page?.fingerprint) throw new Error(`page ${pageNo} has no text fingerprint`);
     profile ??= buildVoiceProfile(config);
@@ -592,6 +614,41 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
     return run;
   }
 
+  async function searchDrive(query: string): Promise<DriveSearchFile[]> {
+    const files = await listPdfs(config, defaultRunner);
+    const normalized = normalizeSearch(query);
+    return files
+      .filter((file) => !normalized || normalizeSearch(file.path).includes(normalized))
+      .slice(0, 50)
+      .map((file) => ({ path: file.path, name: file.name, size: file.size, modifiedAt: file.mtime, slug: slugForFile(file) }));
+  }
+
+  async function selectBook(path: string): Promise<BookSummary | null> {
+    const run = queue.then(async () => {
+      const files = await listPdfs(config, defaultRunner);
+      const file = files.find((item) => item.path === path);
+      if (!file) return null;
+      const nextSlug = slugForFile(file);
+      const nextDir = bookDir(config, nextSlug);
+      const dest = join(nextDir, "source.pdf");
+      await downloadFile(config, file, dest, defaultRunner);
+      verifyDownload(dest, file);
+      await mkdir(nextDir, { recursive: true });
+      await writeFile(join(nextDir, "drive.json"), JSON.stringify(file, null, 2));
+      // ensurePagesInfo validates an existing analysis only; a newly fetched
+      // book has no pages.json yet, so analyze it here (same as `analyze`).
+      const pagesPath = join(nextDir, "pages.json");
+      const nextInfo = existsSync(pagesPath)
+        ? await ensurePagesInfo(config, nextDir, lang)
+        : await analyzeBook(config, nextDir, lang);
+      const nextState = await loadTextState(nextDir, nextInfo);
+      current = { slug: nextSlug, dir: nextDir, info: nextInfo, state: nextState };
+      return { slug: current.slug, title: current.state.title, totalPages: current.info.pageCount };
+    });
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   let https: { key: string; cert: string } | undefined;
   if (config.tlsCertPath || config.tlsKeyPath) {
     if (!config.tlsCertPath || !config.tlsKeyPath) throw new Error("M0_TLS_CERT と M0_TLS_KEY は両方設定してください");
@@ -603,17 +660,18 @@ async function cmdServe(config: M0Config, slug: string, port: number, lang: stri
   const frontendRoot = defaultFrontendRoot();
   if (!existsSync(frontendRoot)) throw new Error("frontend/dist が見つかりません。frontend で npm run build を実行してください");
   const app = buildServer({
-    audioDir: join(dir, "audio"),
-    title: state.title,
-    totalPages: state.totalPages,
-    resolvePageImage: (pageNo, part) => resolvePageImage(dir, info, pageNo, part),
+    getBook: () => ({ slug: current.slug, title: current.state.title, totalPages: current.info.pageCount }),
+    getAudioDir: () => join(current.dir, "audio"),
+    resolvePageImage: (pageNo, part) => resolvePageImage(current.dir, current.info, pageNo, part),
     preparePage,
+    searchDrive,
+    selectBook,
     frontendRoot,
     https,
   });
-  await gcCaches(config, dir, info, state);
+  await gcCaches(config, current.dir, current.info, current.state);
   await app.listen({ host, port });
-  console.log(`listening on ${https ? "https" : "http"}://${host}:${port} title=${state.title} totalPages=${state.totalPages}`);
+  console.log(`listening on ${https ? "https" : "http"}://${host}:${port} title=${current.state.title} totalPages=${current.info.pageCount}`);
 }
 
 async function main(): Promise<void> {

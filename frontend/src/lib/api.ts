@@ -12,6 +12,7 @@ export interface DriveFile {
   name: string;
   size: number;
   modifiedAt: string;
+  slug?: string;
 }
 
 async function request<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T> {

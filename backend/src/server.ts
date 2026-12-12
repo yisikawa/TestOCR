@@ -23,15 +23,19 @@ const PageSchema = Type.Object({
   pageNo: Type.Number(), audioUrl: Type.String(), durationMs: Type.Number(),
   sentences: Type.Array(SentenceSchema), images: Type.Array(ImageSchema),
 });
-const BookSchema = Type.Object({ title: Type.String(), totalPages: Type.Number() });
+const BookSchema = Type.Object({ slug: Type.String(), title: Type.String(), totalPages: Type.Number() });
 const ErrorSchema = Type.Object({ error: Type.String() });
 
+export interface BookSummary { slug: string; title: string; totalPages: number }
+export interface DriveSearchFile { path: string; name: string; size: number; modifiedAt: string; slug: string }
+
 export interface BuildServerOptions {
-  audioDir: string;
-  title: string;
-  totalPages: number;
+  getBook: () => BookSummary;
+  getAudioDir: () => string;
   resolvePageImage: (pageNo: number, part: number) => string | null;
   preparePage: (pageNo: number) => Promise<PlayerPage>;
+  searchDrive?: (query: string) => Promise<DriveSearchFile[]>;
+  selectBook?: (path: string) => Promise<BookSummary | null>;
   frontendRoot?: string;
   https?: { key: string; cert: string };
 }
@@ -54,21 +58,44 @@ export function buildServer(options: BuildServerOptions) {
   app.after(() => {
     app.get("/health", async () => ({ status: "ok" }));
     app.get("/api/openapi.json", async () => app.swagger());
-    app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => ({ title: options.title, totalPages: options.totalPages }));
+    app.get("/api/book", { schema: { response: { 200: BookSchema } } }, async () => options.getBook());
+    app.get("/api/drive/search", async (request, reply) => {
+      if (!options.searchDrive) return reply.code(404).send({ error: "not found" });
+      const { q } = request.query as { q?: string };
+      try {
+        return { files: await options.searchDrive(q ?? "") };
+      } catch (error) {
+        return reply.code(500).send({ error: error instanceof Error ? error.message : "search failed" });
+      }
+    });
+    app.post("/api/books/select", async (request, reply) => {
+      if (!options.selectBook) return reply.code(404).send({ error: "not found" });
+      const { path } = (request.body ?? {}) as { path?: string };
+      if (!path) return reply.code(400).send({ error: "path is required" });
+      try {
+        const book = await options.selectBook(path);
+        if (!book) return reply.code(404).send({ error: "file not found" });
+        return book;
+      } catch (error) {
+        return reply.code(500).send({ error: error instanceof Error ? error.message : "select failed" });
+      }
+    });
     app.post("/api/pages/:page/prepare", {
       schema: { response: { 200: PageSchema, 400: ErrorSchema, 404: ErrorSchema } },
     }, async (request, reply) => {
       const { page } = request.params as { page: string };
       if (!/^\d+$/.test(page)) return reply.code(400).send({ error: "invalid page" });
       const pageNo = Number(page);
-      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > options.totalPages) return reply.code(404).send({ error: "page not found" });
+      const { totalPages } = options.getBook();
+      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > totalPages) return reply.code(404).send({ error: "page not found" });
       return options.preparePage(pageNo);
     });
     app.get("/api/pages/:page/image/:part", async (request, reply) => {
       const { page, part } = request.params as { page: string; part: string };
       if (!/^\d+$/.test(page) || !/^[01]$/.test(part)) return reply.code(404).send({ error: "image not found" });
       const pageNo = Number(page);
-      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > options.totalPages) {
+      const { totalPages } = options.getBook();
+      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > totalPages) {
         return reply.code(404).send({ error: "image not found" });
       }
       const path = options.resolvePageImage(pageNo, Number(part));
@@ -85,7 +112,7 @@ export function buildServer(options: BuildServerOptions) {
     app.get("/audio/:page.mp3", async (request, reply) => {
       const { page } = request.params as { page: string };
       if (!/^\d+$/.test(page)) return reply.code(404).send({ error: "audio not found" });
-      const path = join(options.audioDir, `chapter_${page}.mp3`);
+      const path = join(options.getAudioDir(), `chapter_${page}.mp3`);
       let size: number;
       try { size = statSync(path).size; } catch { return reply.code(404).send({ error: "audio not found" }); }
       const headers = { "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "audio/mpeg" };

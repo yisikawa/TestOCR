@@ -45,6 +45,7 @@ function slugBase(name: string): string {
 
 function isCurrentFile(file: DriveFile, currentSlug?: string): boolean {
   if (!currentSlug) return false;
+  if (file.slug) return file.slug === currentSlug;
   const base = slugBase(file.name);
   return currentSlug === base || currentSlug.startsWith(`${base}-`);
 }
@@ -95,7 +96,9 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
         if (requestId !== searchIdRef.current) return;
         const safe = Array.isArray(found) ? found : [];
         setFiles(safe.slice(0, MAX_RESULTS));
-        setTruncated(safe.length > MAX_RESULTS);
+        // The backend caps the list at 50, so a full page means there may be
+        // more matches that the user cannot see.
+        setTruncated(safe.length >= MAX_RESULTS);
         setStatus("results");
       } catch (error) {
         if (requestId !== searchIdRef.current) return;
@@ -188,6 +191,9 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
   }, [dialogOpen, closeDialog]);
 
   const openDialog = (file: DriveFile, trigger: HTMLElement) => {
+    // The current book's row is disabled; guard here too so no path opens the
+    // stop-and-switch dialog for the book that is already playing.
+    if (isCurrentFile(file, currentSlug)) return;
     triggerRef.current = trigger;
     setSelectError(null);
     setPendingFile(file);
@@ -289,30 +295,35 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
         {status === "results" && files.length > 0 ? (
           <>
             <ul aria-label="検索結果" className="flex flex-col gap-2">
-              {files.map((file) => (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={(event) => openDialog(file, event.currentTarget)}
-                    className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left transition active:bg-slate-800"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{file.name}</span>
-                      <span className="block text-xs text-slate-400">
-                        {formatBytes(file.size)} ・ {formatDate(file.modifiedAt)}
+              {files.map((file) => {
+                const current = isCurrentFile(file, currentSlug);
+                return (
+                  <li key={file.path}>
+                    <button
+                      type="button"
+                      onClick={(event) => openDialog(file, event.currentTarget)}
+                      disabled={current}
+                      aria-disabled={current || undefined}
+                      className="flex min-h-11 w-full items-center gap-3 rounded-lg bg-slate-900 px-3 py-2 text-left transition active:bg-slate-800 disabled:opacity-60"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{file.name}</span>
+                        <span className="block text-xs text-slate-400">
+                          {formatBytes(file.size)} ・ {formatDate(file.modifiedAt)}
+                        </span>
                       </span>
-                    </span>
-                    {isCurrentFile(file, currentSlug) ? (
-                      <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
-                        再生中
-                      </span>
-                    ) : null}
-                  </button>
-                </li>
-              ))}
+                      {current ? (
+                        <span className="shrink-0 rounded-full bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
+                          再生中
+                        </span>
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
             {truncated ? (
-              <p className="text-xs text-amber-300">50件を超えています。絞り込んでください</p>
+              <p className="text-xs text-amber-300">50件以上あります。絞り込んでください</p>
             ) : null}
           </>
         ) : null}
@@ -340,11 +351,6 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, visible = true }:
               <p className="mt-1 text-xs text-slate-400">
                 {formatBytes(pendingFile.size)} ・ {formatDate(pendingFile.modifiedAt)}
               </p>
-              {isCurrentFile(pendingFile, currentSlug) ? (
-                <p className="mt-2 text-sm text-amber-300">
-                  再生を停止して本を切り替えます。
-                </p>
-              ) : null}
               {selectError ? (
                 <p role="alert" className="mt-2 text-sm text-red-300">
                   選択に失敗しました: {selectError}
