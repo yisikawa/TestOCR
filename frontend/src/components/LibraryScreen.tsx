@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from "react";
 import { fetchDriveFolders, fetchFolderPdfs, searchDrive, selectBook, type DriveFile, type DriveFolder } from "../lib/api";
+import { useModalFocus } from "../hooks/useModalFocus";
 import { formatBytes, formatDate } from "../lib/format";
 import type { BookInfo } from "../player";
 
@@ -22,13 +23,6 @@ type SearchStatus = "idle" | "loading" | "error" | "results";
 const MAX_RESULTS = 50;
 const MAX_FOLDER_PDFS = 10;
 const DEBOUNCE_MS = 300;
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function getFocusable(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -256,45 +250,17 @@ export function LibraryScreen({ onSelect, onBack, currentSlug, currentPath, visi
     if (trigger?.isConnected) trigger.focus();
   }, []);
 
-  // Handle Escape and Tab at the window level while the dialog is open. Focus
-  // can fall to <body> when the primary button becomes disabled (selection can
-  // take a while) or when non-focusable dialog text is clicked, and a listener
-  // on the dialog itself would never see those events.
-  useEffect(() => {
-    if (!dialogOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (!selectingRef.current) closeDialog();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusables = getFocusable(dialog);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      const inside =
-        active instanceof HTMLElement && active !== dialog && dialog.contains(active);
-      if (event.shiftKey) {
-        if (!inside || active === first) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (!inside || active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [dialogOpen, closeDialog]);
+  // The dialog keeps its own opener restore (the tapped row) because iOS Safari
+  // does not always focus a tapped button, so document.activeElement is not a
+  // reliable opener there.
+  useModalFocus({
+    open: dialogOpen,
+    containerRef: dialogRef,
+    initialFocusRef: confirmRef,
+    onClose: closeDialog,
+    canClose: () => !selectingRef.current,
+    restoreFocus: false,
+  });
 
   const openDialog = (file: DriveFile, trigger: HTMLElement) => {
     // The current book's row is disabled; guard here too so no path opens the

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useModalFocus } from "../hooks/useModalFocus";
 import type { AppSettings, TextSize } from "../lib/storage";
 import type { BookInfo } from "../player";
 
@@ -11,13 +12,6 @@ export interface MenuDrawerProps {
   totalPages: number;
   onSelectBook: () => void;
   onClose: () => void;
-}
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function getFocusable(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 }
 
 const TEXT_SIZES: ReadonlyArray<{ value: TextSize; label: string }> = [
@@ -82,63 +76,7 @@ export function MenuDrawer({
   onClose,
 }: MenuDrawerProps) {
   const sheetRef = useRef<HTMLDivElement>(null);
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!open) return;
-    const sheet = sheetRef.current;
-    const active = document.activeElement;
-    previouslyFocusedRef.current = active instanceof HTMLElement ? active : null;
-
-    const firstFocusable = sheet ? getFocusable(sheet)[0] : null;
-    (firstFocusable ?? sheet)?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== "Tab" || !sheet) return;
-
-      const focusables = getFocusable(sheet);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        sheet.focus();
-        return;
-      }
-
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const activeElement = document.activeElement;
-      const inside =
-        activeElement instanceof HTMLElement &&
-        sheet.contains(activeElement) &&
-        activeElement !== sheet;
-
-      if (event.shiftKey) {
-        if (!inside || activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (!inside || activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      const previous = previouslyFocusedRef.current;
-      previouslyFocusedRef.current = null;
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [open]);
+  useModalFocus({ open, containerRef: sheetRef, onClose });
 
   if (!open) return null;
 
