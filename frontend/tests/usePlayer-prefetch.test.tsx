@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePlayer } from "../src/hooks/usePlayer";
 import { preparePage } from "../src/lib/api";
@@ -16,7 +16,14 @@ vi.mock("../src/lib/api", () => ({
 
 function Harness({ totalPages, autoAdvance = true }: { totalPages: number; autoAdvance?: boolean }) {
   const controller = usePlayer({ slug: "b1", title: "本", totalPages }, { autoAdvance });
-  return <audio ref={controller.audioRef} />;
+  return (
+    <div>
+      <button type="button" onClick={() => controller.step(1)}>
+        next
+      </button>
+      <audio ref={controller.audioRef} />
+    </div>
+  );
 }
 
 async function flush() {
@@ -71,5 +78,36 @@ describe("usePlayer prefetch", () => {
     });
     expect(preparePage).toHaveBeenCalledTimes(1);
     expect(preparePage).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("usePlayer page steps", () => {
+  it("prepares the next page after a single next press", async () => {
+    render(<Harness totalPages={5} />);
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    await flush();
+
+    expect(preparePage).toHaveBeenCalledWith(2);
+  });
+
+  it("coalesces two rapid next presses into one skip", async () => {
+    render(<Harness totalPages={5} />);
+    await flush();
+
+    const next = screen.getByRole("button", { name: "next" });
+    fireEvent.click(next);
+    fireEvent.click(next);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    await flush();
+
+    expect(preparePage).toHaveBeenCalledWith(3);
+    expect(preparePage).not.toHaveBeenCalledWith(2);
   });
 });

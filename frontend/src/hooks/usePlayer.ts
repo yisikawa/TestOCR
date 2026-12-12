@@ -17,6 +17,7 @@ import {
 
 const SPEED_KEY = "m0:speed";
 const PREFETCH_DELAY_MS = 2_000;
+const PAGE_STEP_DELAY_MS = 300;
 
 export const SPEED_OPTIONS = [
   { value: 0.75, label: "0.75x" },
@@ -99,6 +100,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
   const loadedSlugRef = useRef<string | null>(null);
   const preparedSlugRef = useRef<string | null>(null);
   const prefetchedRef = useRef<string | null>(null);
+  const pendingStepRef = useRef<{ timer: number; target: number; seekLastPart: boolean } | null>(null);
 
   const totalPages = Number(book?.totalPages ?? 0) || 0;
   const bookSlug = book ? (book.slug ?? "current") : null;
@@ -157,8 +159,16 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
   }, [save]);
 
+  const cancelPendingStep = useCallback(() => {
+    if (pendingStepRef.current !== null) {
+      window.clearTimeout(pendingStepRef.current.timer);
+      pendingStepRef.current = null;
+    }
+  }, []);
+
   const prepareAndPlay = useCallback(
     async (page: number, position = 0, autoplay = false, seekLastPart = false) => {
+      cancelPendingStep();
       const audio = audioRef.current;
       const total = totalPagesRef.current;
       if (!audio || !total) return;
@@ -214,7 +224,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
         if (token === tokenRef.current) setPreparing(false);
       }
     },
-    [save],
+    [save, cancelPendingStep],
   );
 
   useEffect(() => {
@@ -223,6 +233,7 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
       return;
     }
     if (bookSlug === null || preparedSlugRef.current === bookSlug) return;
+    cancelPendingStep();
     save();
     preparedSlugRef.current = bookSlug;
     slugRef.current = bookSlug;
@@ -250,7 +261,9 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
     }
     const saved = loadProgress(bookSlug) ?? { page: 1, position: 0 };
     void prepareAndPlay(saved.page, saved.position, true);
-  }, [book, bookSlug, prepareAndPlay, save]);
+  }, [book, bookSlug, prepareAndPlay, save, cancelPendingStep]);
+
+  useEffect(() => () => cancelPendingStep(), [cancelPendingStep]);
 
   // Warm the next page once the current page is ready, so auto-advance does
   // not start from a cold image/OCR/TTS pipeline. The request is fire-and-forget;
@@ -370,9 +383,19 @@ export function usePlayer(book: BookInfo | null, options: { autoAdvance: boolean
         return;
       }
     }
-    void prepareAndPlay(current + direction, 0, true, direction < 0);
+    const total = totalPagesRef.current;
+    if (total <= 0) return;
+    const base = pendingStepRef.current?.target ?? current;
+    const pageTarget = clampPage(base + direction, total);
+    if (pageTarget === current && pendingStepRef.current === null) return;
+    const seekLastPart = direction < 0;
+    cancelPendingStep();
+    const timer = window.setTimeout(() => {
+      pendingStepRef.current = null;
+      void prepareAndPlay(pageTarget, 0, true, seekLastPart);
+    }, PAGE_STEP_DELAY_MS);
+    pendingStepRef.current = { timer, target: pageTarget, seekLastPart };
   };
-
   const submitPage = () => {
     const page = Number(pageInput);
     if (pageInput !== "" && Number.isInteger(page)) void prepareAndPlay(page, 0, true);
